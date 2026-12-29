@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import uuid
-import os
-import secrets
-import smtplib
+import hashlib
+import shutil
+from threading import RLock
+from functools import wraps
 import re
 import mimetypes
 from urllib.parse import quote
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
-from email.message import EmailMessage
 from pathlib import Path
 
 from .analyzer import analyze_text
@@ -47,21 +47,23 @@ def _redact_text(value: str) -> str:
 
 
 def _sanitize_employee(employee: Employee) -> Employee:
-    return employee.model_copy(
-        update={
-            "email": _redact_text(employee.email),
-            "inviteLink": None,
-            "temporaryPassword": None,
-        }
-    )
+    return employee.model_copy(update={"inviteLink": None, "temporaryPassword": None})
 
 
 def _sanitize_report(report: ComplianceReport) -> ComplianceReport:
-    sanitized_violations = [
-        violation.model_copy(update={"quote": _redact_text(violation.quote), "rewrite": _redact_text(violation.rewrite)})
-        for violation in report.violations
-    ]
-    return report.model_copy(update={"violations": sanitized_violations})
+    items = [v.model_copy(update={
+        "quote": "", "rewrite": "", "explanation": "", "ruleText": "",
+        "citation": v.citation.model_copy(update={"text": ""}),
+    }) for v in report.violations]
+    return report.model_copy(update={"violations": items, "references": []})
+
+
+def serialized(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self.lock:
+            return method(self, *args, **kwargs)
+    return wrapped
 
 
 def _sanitize_session(session: SavedSession) -> SavedSession:
@@ -75,12 +77,16 @@ def _sanitize_session(session: SavedSession) -> SavedSession:
 
 class ComplianceService:
     def __init__(self, data_path: Path) -> None:
+        self.lock = RLock()
         self.storage = SQLiteStateStore(data_path, legacy_json_path=data_path.with_name("state.json"))
         self.upload_dir = data_path.with_name("policy_uploads")
         self.upload_dir.mkdir(parents=True, exist_ok=True)
         self.policy_store = PolicyStore()
         saved_references = self.storage.load_references()
-        if saved_references:
+        if saved_references is None:
+            self.policy_store.load_seed_policies()
+            self.storage.save_references(self.policy_store.references)
+        else:
             self.policy_store.load_references(saved_references)
         self.settings = self.storage.load_settings()
 
@@ -91,19 +97,26 @@ class ComplianceService:
     def policy_chunk_count(self) -> int:
         return self.policy_store.chunk_count
 
+    @serialized
     def update_settings(self, settings: CompanySettings) -> CompanySettings:
-        self.settings = settings
         self.storage.save_settings(settings)
+        self.settings = settings
         return settings
 
+    @serialized
     def upload_policy(self, text: str, policy_name: str, section: str, owner: str, department: str = "All", *, raw_bytes: bytes | None = None, original_filename: str | None = None) -> list[PolicyReference]:
         version = 1 + max(
             [reference.version for reference in self.policy_store.references if reference.policy == policy_name] or [0]
         )
-        references = self.policy_store.add_policy_text(text=text, policy=policy_name, section=section, owner=owner, department=department, version=version, createdAt=self._now())
-        self.storage.save_references(self.policy_store.references)
+        updated = PolicyStore()
+        updated.load_references(self.policy_store.references)
+        references = updated.add_policy_text(text=text, policy=policy_name, section=section, owner=owner, department=department, version=version, createdAt=self._now())
+        if not references or len(updated.references) > 2000:
+            raise ValueError("Policy library limit reached or document has no clauses.")
         if raw_bytes is not None:
             self._save_policy_file(policy_name, version, raw_bytes, original_filename)
+        self.storage.save_references(updated.references)
+        self.policy_store = updated
         self.add_audit_event(
             title=f"Policy uploaded: {policy_name}",
             detail=f"{len(references)} policy chunks indexed for {owner} as version {version}.",
@@ -116,12 +129,10 @@ class ComplianceService:
 
 
     def analyze(self, payload: AnalyzeRequest, employee_id: str | None = None) -> ComplianceReport:
-        threshold = payload.threshold if payload.threshold is not None else self.settings.threshold
-        default_threshold = CompanySettings().threshold
-        if threshold == default_threshold and self.settings.threshold != default_threshold:
-            threshold = self.settings.threshold
-        report = analyze_text(payload.text, self.policy_store, threshold, department=payload.department)
-        self.save_session(payload, report, employee_id=employee_id)
+        report = analyze_text(payload.text, self.policy_store, self.settings.threshold,
+                              department=payload.department, preview=payload.preview)
+        if not payload.preview:
+            self.save_session(payload, report, employee_id=employee_id)
         return report
 
     def save_session(self, payload: AnalyzeRequest, report: ComplianceReport, employee_id: str | None = None) -> SavedSession:
@@ -129,7 +140,7 @@ class ComplianceService:
         session = SavedSession(
             id=f"sess-{uuid.uuid4().hex[:10]}",
             employeeId=employee_id,
-            documentName=_redact_text(payload.documentName or "Untitled document"),
+            documentName="Gmail draft" if payload.documentName == "gmail-draft" else "Private document",
             department=payload.department,
             team=payload.team,
             score=report.score,
@@ -153,21 +164,16 @@ class ComplianceService:
         sessions = self.storage.get_sessions(department, employee_id, limit=50)
         return [_sanitize_session(s) for s in sessions]
 
+    @serialized
     def invite_employee(self, payload: EmployeeInvite) -> Employee:
-        invite_token = secrets.token_urlsafe(18)
-        temporary_password = f"CL-{secrets.token_hex(3).upper()}"
-        invite_link = f"{os.getenv('COMPLYLENS_APP_URL', 'http://127.0.0.1:5173')}/signup?invite={invite_token}"
-        email_status = self._send_invite_email(payload, invite_link, temporary_password) if payload.sendEmail else "dev_logged"
-        employee = Employee(
-            id=f"emp-{uuid.uuid4().hex[:8]}",
-            invitedAt=self._now(),
-            inviteLink=invite_link,
-            temporaryPassword=temporary_password,
-            emailStatus=email_status,
-            **payload.model_dump(),
-        )
-        self.employees = [employee, *self.employees]
-        self.storage.save_employees([_sanitize_employee(item) for item in self.employees])
+        employees = self.storage.load_employees()
+        email = payload.email.lower().strip()
+        if any(item.email == email for item in employees):
+            raise ValueError("This email already has a workspace invitation.")
+        employee = Employee(id="emp-" + uuid.uuid4().hex, invitedAt=self._now(),
+                            **payload.model_dump(exclude={"email", "sendEmail", "status"}),
+                            email=email, status="invited", sendEmail=False)
+        self.storage.save_employees([employee, *employees])
         self.add_audit_event(
             title="Employee invited",
             detail=f"{employee.role} access assigned to {employee.department}. Email delivery status: {employee.emailStatus}.",
@@ -177,43 +183,10 @@ class ComplianceService:
         )
         return _sanitize_employee(employee)
 
-    def _send_invite_email(self, payload: EmployeeInvite, invite_link: str, temporary_password: str) -> str:
-        host = os.getenv("SMTP_HOST")
-        if not host:
-            return "dev_logged"
-        message = EmailMessage()
-        message["Subject"] = "Your ComplyLens workspace invite"
-        message["From"] = os.getenv("SMTP_FROM", "no-reply@complylens.local")
-        message["To"] = payload.email
-        message.set_content(
-            "\n".join(
-                [
-                    f"Hi {payload.name},",
-                    "",
-                    "You have been invited to ComplyLens.",
-                    f"Invite link: {invite_link}",
-                    f"Temporary password: {temporary_password}",
-                    "",
-                    "Change this password after your first login.",
-                ]
-            )
-        )
-        try:
-            port = int(os.getenv("SMTP_PORT", "587"))
-            username = os.getenv("SMTP_USER")
-            password = os.getenv("SMTP_PASSWORD")
-            with smtplib.SMTP(host, port, timeout=10) as smtp:
-                smtp.starttls()
-                if username and password:
-                    smtp.login(username, password)
-                smtp.send_message(message)
-            return "sent"
-        except Exception:
-            return "failed"
-
     def list_employees(self) -> list[Employee]:
         return [_sanitize_employee(employee) for employee in self.storage.load_employees()]
 
+    @serialized
     def update_employee_status(self, employee_id: str, status: str) -> Employee:
         if status not in EMPLOYEE_STATUSES:
             raise ValueError("Invalid status")
@@ -223,6 +196,7 @@ class ComplianceService:
                 updated = employee.model_copy(update={"status": status})
                 employees[index] = updated
                 self.storage.save_employees(employees)
+                self.add_audit_event("Access changed", f"Membership {employee_id} is now {status}.", "Admin", "user")
                 return _sanitize_employee(updated)
         raise ValueError("Employee not found")
 
@@ -232,14 +206,20 @@ class ComplianceService:
         for reference in self.policy_store.references:
             existing = grouped.get(reference.policy)
             if existing is None or (reference.version or 0) >= (existing.version or 0):
-                grouped[reference.policy] = reference.model_copy(update={"text": "", "score": None})
+                grouped[reference.policy] = reference.model_copy(update={"text": "", "score": 0})
         result = list(grouped.values())
         result.sort(key=lambda ref: ref.createdAt or "", reverse=True)
         return result
 
+    @serialized
     def delete_policy(self, policy: str) -> None:
-        self.policy_store._chunks = [chunk for chunk in self.policy_store._chunks if chunk.reference.policy != policy]
-        self.storage.save_references(self.policy_store.references)
+        remaining = [r for r in self.policy_store.references if r.policy != policy]
+        if len(remaining) == len(self.policy_store.references):
+            raise ValueError("Policy not found")
+        self._replace_index(remaining)
+        folder = self.upload_dir / self._slug(policy)
+        if folder.is_dir():
+            shutil.rmtree(folder)
         self.add_audit_event(
             title=f"Policy deleted: {policy}",
             detail="Policy document and all chunks removed.",
@@ -300,13 +280,12 @@ class ComplianceService:
     def _save_policy_file(self, policy: str, version: int, raw_bytes: bytes, original_filename: str | None) -> None:
         policy_dir = self.upload_dir / self._slug(policy) / f"v{version}"
         policy_dir.mkdir(parents=True, exist_ok=True)
-        safe_name = self._safe_filename(original_filename or f"{self._slug(policy)}.bin")
+        safe_name = "source-" + self._safe_filename(original_filename or "policy.bin")[-110:]
         file_path = policy_dir / safe_name
         file_path.write_bytes(raw_bytes)
 
     def _slug(self, value: str) -> str:
-        slug = re.sub(r"[^a-zA-Z0-9]+", "-", value).strip("-").lower()
-        return slug or "policy"
+        return hashlib.sha256(value.encode()).hexdigest()
 
     def _safe_filename(self, value: str) -> str:
         return re.sub(r"[^a-zA-Z0-9._-]+", "-", value).strip("-") or "policy-file"
@@ -338,23 +317,25 @@ class ComplianceService:
             previousText=previous_text[:1800] if previous_text else None,
         )
 
+    def _replace_index(self, references):
+        updated = PolicyStore()
+        updated.load_references(references)
+        self.storage.save_references(references)
+        self.policy_store = updated
+
+    @serialized
     def toggle_policy(self, reference_id: str, enabled: bool) -> PolicyReference:
-        references = self.policy_store.references
-        for index, reference in enumerate(references):
-            if reference.id == reference_id:
-                updated = reference.model_copy(update={"enabled": enabled, "version": reference.version + 1})
-                references[index] = updated
-                self.policy_store.load_references(references)
-                self.storage.save_references(references)
-                self.add_audit_event(
-                    title=f"Policy {'enabled' if enabled else 'disabled'}: {updated.policy}",
-                    detail=f"{updated.section} moved to version {updated.version}.",
-                    owner=updated.owner,
-                    event_type="policy",
-                    department=updated.owner,
-                )
-                return updated
-        raise ValueError("Policy reference not found")
+        target = next((r for r in self.list_policy_versions() if r.id == reference_id), None)
+        if not target:
+            raise ValueError("Policy reference not found")
+        self._replace_index([
+            r.model_copy(update={"enabled": enabled})
+            if (r.policy, r.version) == (target.policy, target.version) else r
+            for r in self.policy_store.references
+        ])
+        self.add_audit_event(f"Policy {'enabled' if enabled else 'disabled'}", target.policy,
+                             target.owner, "policy", target.department)
+        return target.model_copy(update={"enabled": enabled})
 
     def add_audit_event(self, title: str, detail: str, owner: str, event_type: str, department: str = "General", employee_id: str | None = None) -> AuditEvent:
         event = AuditEvent(
@@ -402,10 +383,8 @@ class ComplianceService:
         rewrite_candidates = sum(len(session.report.violations) for session in sessions)
         high_risk = sum(1 for session in sessions for violation in session.report.violations if violation.severity in {"high", "critical"})
         
-        avg_score = round(sum(session.score for session in sessions) / len(sessions)) if sessions else 100
-        clean_rate = round((clean_sessions / total_checks) * 100) if total_checks else 100
-        risk_value = risk_prevented * 850 + high_risk * 2400 + blocked_sessions * 1800
-        
+        avg_score = round(sum(session.score for session in sessions) / len(sessions)) if sessions else 0
+        clean_rate = round((clean_sessions / total_checks) * 100) if total_checks else 0
         open_events = stats["open_audit_count"]
         employees = self.list_employees()
         invited_users = len(employees)
@@ -413,10 +392,10 @@ class ComplianceService:
         
         if role == "admin":
             metrics = [
-                ReportMetric(label="Risk value protected", value=risk_value, suffix="$", delta="estimated exposure avoided", tone="success"),
-                ReportMetric(label="Blocked before send", value=blocked_sessions, delta="high-risk drafts stopped", tone="danger" if blocked_sessions else "success"),
+                ReportMetric(label="Checks", value=total_checks, delta="completed scans", tone="success"),
+                ReportMetric(label="High-risk checks", value=blocked_sessions, delta="flagged for review", tone="danger" if blocked_sessions else "success"),
                 ReportMetric(label="Reviewer workload", value=open_events, delta="open decisions in queue", tone="danger" if open_events else "success"),
-                ReportMetric(label="Extension adoption", value=round((active_users / max(invited_users, 1)) * 100), suffix="%", delta="active invited users", tone="success"),
+                ReportMetric(label="Active memberships", value=round((active_users / max(invited_users, 1)) * 100), suffix="%", delta="active invited users", tone="success"),
             ]
         else:
             metrics = [
@@ -429,7 +408,8 @@ class ComplianceService:
         policy_counts: Counter[str] = Counter()
         trend_counts: defaultdict[str, int] = defaultdict(int)
         for session in sessions:
-            department_counts[session.department] += session.flaggedSections or 1
+            if session.flaggedSections:
+                department_counts[session.department] += session.flaggedSections
             trend_counts[session.createdAt[:10]] += session.flaggedSections
             for violation in session.report.violations:
                 policy_counts[violation.policyName] += 1
@@ -453,17 +433,17 @@ class ComplianceService:
         for session in sessions:
             team_counts[f"{session.department} / {session.team}"] += session.flaggedSections
             for violation in session.report.violations:
-                phrase_counts[violation.quote[:54]] += 1
+                phrase_counts[violation.policyName] += 1
         top_team = team_counts.most_common(1)[0] if team_counts else ("No team risk", 0)
         risky_phrase = phrase_counts.most_common(1)[0] if phrase_counts else ("No repeated risky phrase", 0)
         if role == "admin":
             executive_insights = [
-                ReportInsight(title="Financial risk prevented", value=f"${risk_value:,}", detail=f"{risk_prevented} findings and {blocked_sessions} blocked drafts converted into estimated avoided exposure.", tone="success"),
+                ReportInsight(title="Findings", value=str(risk_prevented), detail=f"{blocked_sessions} scans flagged as high risk."),
                 ReportInsight(title="Top risky department", value=top_department[0], detail=f"{top_department[1]} risk signals. Start coaching and policy refresh here first.", tone="warning" if top_department[1] else "neutral"),
                 ReportInsight(title="Policy drift", value=top_policy[0], detail=f"{top_policy[1]} recent findings map to this policy. Compare latest policy version before more reviews pile up.", tone="warning" if top_policy[1] else "neutral"),
                 ReportInsight(title="Reviewer SLA", value=f"{open_events} open", detail="Open audit events should be cleared before end of business day for critical communications.", tone="danger" if open_events else "success"),
                 ReportInsight(title="Repeat offender", value=top_team[0], detail=f"{top_team[1]} risk signals by team/document stream. Create a targeted playbook.", tone="warning" if top_team[1] else "neutral"),
-                ReportInsight(title="Extension adoption", value=f"{active_users}/{invited_users}", detail="Active employee accounts indicate extension rollout readiness and training coverage.", tone="success"),
+                ReportInsight(title="Active memberships", value=f"{active_users}/{invited_users}", detail="Active employee accounts indicate extension rollout readiness and training coverage.", tone="success"),
             ]
             action_plan = [
                 ReportAction(label="Department coaching plan", owner="Compliance lead", priority="high" if top_department[1] else "medium", detail="Create approved-language examples for the highest-risk department and assign policy coaching."),
@@ -481,9 +461,9 @@ class ComplianceService:
             executive_insights = [
                 ReportInsight(title="Ready to send", value=str(clean_sessions), detail="Recent clean drafts are ready without exposing their original names in the summary.", tone="success"),
                 ReportInsight(title="Needs rewrite", value=str(len(needs_rewrite)), detail="Open these drafts, apply safe rewrites, and run analysis again before sending.", tone="warning" if needs_rewrite else "success"),
-                ReportInsight(title="Repeated risky phrase", value=risky_phrase[0], detail=f"Seen {risky_phrase[1]} times. Avoid this wording in future customer or HR communication.", tone="warning" if risky_phrase[1] else "neutral"),
+                ReportInsight(title="Most cited policy", value=risky_phrase[0], detail=f"Seen {risky_phrase[1]} times. Review this policy in future customer or HR communication.", tone="warning" if risky_phrase[1] else "neutral"),
                 ReportInsight(title="Plain-language improvement", value=f"{clean_rate}%", detail="This is the share of your checked drafts that were already safe enough to send.", tone="success" if clean_rate >= 70 else "warning"),
-                ReportInsight(title="Accepted rewrites", value=str(rewrite_candidates), detail="Use the suggested rewrites for these findings, then re-check the draft.", tone="neutral"),
+                ReportInsight(title="Suggested rewrites", value=str(rewrite_candidates), detail="Use the suggested rewrites for these findings, then re-check the draft.", tone="neutral"),
             ]
             action_plan = [
                 ReportAction(label="Private draft", owner="You", priority="high" if session.status == "blocked" else "medium", detail=f"{session.flaggedSections} findings. Rewrite before sending.")

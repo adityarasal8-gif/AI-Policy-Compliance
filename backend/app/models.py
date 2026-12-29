@@ -49,18 +49,19 @@ class ComplianceReport(BaseModel):
 
 
 class AnalyzeRequest(BaseModel):
-    text: str
-    documentName: str | None = None
+    text: str = Field(max_length=80000)
+    preview: bool = False
+    documentName: str | None = Field(default=None, max_length=255)
     organizationId: str = "demo-org"
     threshold: float = Field(default=0.62, ge=0, le=1)
-    department: str = "General"
-    team: str = "Workspace"
+    department: str = Field(default="General", max_length=60)
+    team: str = Field(default="Workspace", max_length=80)
 
 
 class RewriteRequest(BaseModel):
-    text: str
+    text: str = Field(max_length=10000)
     violationId: str | None = None
-    policyContext: str | None = None
+    policyContext: str | None = Field(default=None, max_length=3000)
 
 
 class RewriteResponse(BaseModel):
@@ -69,7 +70,7 @@ class RewriteResponse(BaseModel):
 
 class CompanySettings(BaseModel):
     organizationId: str = "demo-org"
-    organizationName: str = "Demo Enterprise"
+    organizationName: str = Field(default="My workspace", min_length=1, max_length=100)
     threshold: float = Field(default=0.62, ge=0, le=1)
     activePolicySet: str = "seeded-enterprise-policy"
 
@@ -81,9 +82,9 @@ class HealthResponse(BaseModel):
 
 
 class EmployeeInvite(BaseModel):
-    email: str
-    name: str = "New employee"
-    department: str = "General"
+    email: str = Field(max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+    name: str = Field(default="New employee", max_length=100)
+    department: str = Field(default="General", max_length=60)
     role: Literal["employee", "admin"] = "employee"
     status: Literal["invited", "active", "disabled"] = "invited"
     sendEmail: bool = True
@@ -101,8 +102,8 @@ class SavedSession(BaseModel):
     id: str
     employeeId: str | None = None
     documentName: str
-    department: str = "General"
-    team: str = "Workspace"
+    department: str = Field(default="General", max_length=60)
+    team: str = Field(default="Workspace", max_length=80)
     score: int
     flaggedSections: int
     status: str
@@ -118,7 +119,7 @@ class AuditEvent(BaseModel):
     owner: str = "Compliance"
     status: Literal["open", "reviewed"] = "open"
     time: str
-    department: str = "General"
+    department: str = Field(default="General", max_length=60)
     eventType: Literal["scan", "rewrite", "policy", "extension", "user"] = "scan"
 
 

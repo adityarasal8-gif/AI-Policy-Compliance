@@ -31,3 +31,10 @@ __pycache__/
 .venv/
 venv/
 env/
+
+.firebase/
+backend/data/workspaces/
+playwright-report/
+test-results/
+.env.*
+!.env.example

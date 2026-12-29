@@ -1,6 +1,13 @@
 from __future__ import annotations
 
 import logging
+import os
+import hashlib
+import secrets
+import re
+import time
+from threading import RLock
+from weakref import WeakValueDictionary
 from pathlib import Path
 from typing import Any
 
@@ -11,8 +18,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-import firebase_admin
-from firebase_admin import auth, credentials
+import cachecontrol
+import requests
+from google.auth.transport.requests import Request as GoogleRequest
+from google.oauth2 import id_token
 
 from .models import (
     AnalyzeRequest,
@@ -25,63 +34,157 @@ from .models import (
     RewriteResponse,
 )
 from .analyzer import rewrite_text_for_compliance
-from .parser import extract_text_from_bytes, extract_text_from_upload
+from .parser import extract_text_from_bytes
 from .services import ComplianceService
 
 logger = logging.getLogger("complylens")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
 env_path = Path(__file__).resolve().parents[1] / ".env"
-load_dotenv(env_path, override=True)
+load_dotenv(env_path, override=False)
 
 app = FastAPI(title="ComplyLens API", version="0.2.1")
 
-try:
-    firebase_admin.get_app()
-except ValueError:
-    firebase_admin.initialize_app(options={"projectId": "capgemini-buildathon"})
+PROJECT = os.getenv("FIREBASE_PROJECT_ID", "capgemini-buildathon")
+cert_request = GoogleRequest(session=cachecontrol.CacheControl(requests.Session()))
+
+
+def verify_token(token):
+    claims = id_token.verify_firebase_token(token, cert_request, audience=PROJECT)
+    if claims.get("iss") != f"https://securetoken.google.com/{PROJECT}" or not claims.get("sub"):
+        raise ValueError("Invalid identity")
+    return {**claims, "uid": claims["sub"]}
+
 
 security = HTTPBearer(auto_error=False)
 
-@app.on_event("startup")
-async def startup_event() -> None:
-    data_dir = Path(__file__).resolve().parents[1] / "data"
-    data_path = data_dir / "state.sqlite3"
-    legacy_json_path = data_dir / "state.json"
-    app.state.service = ComplianceService(data_path)
-    logger.info("ComplianceService initialized; policy_chunks=%d", app.state.service.policy_chunk_count)
+DATA = Path(os.getenv("COMPLYLENS_DATA", Path(__file__).resolve().parents[1] / "data" / "workspaces"))
+services = WeakValueDictionary()
+recent = {}
+lock = RLock()
+limits = {}
+connections = {}
 
 
-def get_service(request: Request) -> ComplianceService:
-    service = getattr(request.app.state, "service", None)
-    if service is None:
-        raise HTTPException(status_code=500, detail="Service not initialized")
-    return service
+@app.middleware("http")
+async def limits_and_headers(request: Request, call_next):
+    if request.method in ("POST", "PATCH", "PUT"):
+        size = request.headers.get("content-length", "")
+        if not size.isdecimal() or len(size) > 9 or int(size) > 5_300_000:
+            return JSONResponse({"detail": "A known body size under 5.3 MB is required."}, 413)
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    return response
 
-def get_current_user(cred: HTTPAuthorizationCredentials = Depends(security), service: ComplianceService = Depends(get_service)):
-    # Fallback user for development
-    dev_user = {"email": "admin@complylens.local", "uid": "dev-admin-id", "db_role": "admin"}
-    
-    if not cred or not cred.credentials:
-        logger.warning("No token provided. Using development fallback user.")
-        return dev_user
-        
+
+def get_current_user(request: Request, cred: HTTPAuthorizationCredentials = Depends(security)):
+    if not cred:
+        raise HTTPException(401, "Sign in to access this workspace.")
+    extension = cred.credentials.startswith("clx_")
+    if extension:
+        key = hashlib.sha256(cred.credentials.encode()).digest()
+        connection = connections.get(key)
+        if not connection or connection[0] <= time.monotonic():
+            raise HTTPException(401, "Reconnect Gmail in ComplyLens settings.")
+        if request.url.path != "/analyze":
+            raise HTTPException(403, "Scan access only.")
+        _, claims, bound_workspace = connection
+    else:
+        try:
+            claims = verify_token(cred.credentials)
+        except Exception:
+            raise HTTPException(401, "Invalid or expired sign-in. Please sign in again.") from None
+    uid = claims["uid"]
+    personal = hashlib.sha256(uid.encode()).hexdigest()
+    workspace = bound_workspace if extension else (request.headers.get("x-workspace-id") or personal)
+    if not re.fullmatch("[a-f0-9]{64}", workspace):
+        raise HTTPException(400, "Invalid workspace code.")
+    with lock:
+        minute = int(time.monotonic() / 60)
+        if minute not in limits:
+            limits.clear()
+            limits[minute] = {}
+        counters = limits[minute]
+        counters[uid] = counters.get(uid, 0) + 1
+        if counters[uid] > 100:
+            raise HTTPException(429, "Please wait a minute before retrying.")
+        service = services.get(workspace)
+        if service is None:
+            path = DATA / workspace / "state.sqlite3"
+            if workspace != personal and not path.is_file():
+                raise HTTPException(403, "Workspace unavailable or invitation required.")
+            service = ComplianceService(path)
+            services[workspace] = service
+            recent[workspace] = service
+            if len(recent) > 6:
+                recent.pop(next(iter(recent)))
+    role, employee_id, department = "admin", uid, "General"
+    if workspace != personal:
+        if not claims.get("email_verified"):
+            raise HTTPException(403, "Verify your email before joining a company.")
+        with service.lock:
+            employee = service.storage.get_employee_by_email(claims.get("email", "").lower())
+            if not employee or employee.status == "disabled":
+                raise HTTPException(403, "Workspace unavailable or invitation required.")
+            if employee.status == "invited":
+                employee = service.update_employee_status(employee.id, "active")
+            role, employee_id, department = employee.role, employee.id, employee.department
+    return dict(uid=uid, db_role=role, db_id=employee_id, department=department,
+                workspace=workspace, service=service, extension=extension, claims=claims)
+
+
+def get_service(user: dict = Depends(get_current_user)) -> ComplianceService:
+    return user["service"]
+
+
+@app.post("/extension/connect")
+def connect_extension(user: dict = Depends(get_current_user)):
+    token = "clx_" + secrets.token_urlsafe(32)
+    claims = user["claims"]
+    ttl = min(3600, int(claims["exp"] - time.time()))
+    with lock:
+        for key, (expiry, previous, _) in list(connections.items()):
+            if previous["uid"] == user["uid"] or expiry <= time.monotonic():
+                connections.pop(key)
+        connections[hashlib.sha256(token.encode()).digest()] = (
+            time.monotonic() + ttl, claims, user["workspace"])
+    return {"token": token, "expiresIn": ttl}
+
+
+@app.delete("/extension/connect")
+def disconnect_extension(user: dict = Depends(get_current_user)):
+    with lock:
+        for key, (_, previous, _) in list(connections.items()):
+            if previous["uid"] == user["uid"]:
+                connections.pop(key)
+    return {"disconnected": True}
+
+
+@app.get("/me")
+def profile(user: dict = Depends(get_current_user)):
+    service = user["service"]
+    return {"role": user["db_role"], "department": user["department"], "workspaceId": user["workspace"],
+            "workspaceName": service.settings.organizationName, "threshold": service.settings.threshold,
+            "policyChunks": service.policy_chunk_count, "temporary": bool(os.getenv("RENDER")),
+            "modelEnabled": os.getenv("ENABLE_LLM_ANALYSIS", "").lower() == "true" and bool(os.getenv("GROQ_API_KEY"))}
+
+
+def parse_upload(file, limit):
+    data = file.file.read(5_000_001)
+    if len(data) > 5_000_000:
+        raise HTTPException(413, "File exceeds 5 MB.")
     try:
-        decoded_token = auth.verify_id_token(cred.credentials)
-    except Exception as e:
-        logger.warning(f"Token verification failed: {e}. Using development fallback user.")
-        return dev_user
-    
-    email = decoded_token.get("email")
-    if email:
-        emp = service.storage.get_employee_by_email(email)
-        if emp:
-            decoded_token["db_role"] = emp.role
-            decoded_token["db_id"] = emp.id
-            return decoded_token
-            
-    decoded_token["db_role"] = "employee"
-    return decoded_token
+        text = extract_text_from_bytes(data, file.filename)
+    except Exception:
+        raise HTTPException(400, "Could not read file. Use a valid PDF, DOCX, HTML, EML, Markdown or UTF-8 text file.") from None
+    if not text.strip():
+        raise HTTPException(400, "File did not contain extractable text.")
+    if len(text) > limit:
+        raise HTTPException(413, f"Extracted text exceeds {limit} characters.")
+    return data, text
+
 
 def require_admin(user: dict = Depends(get_current_user)):
     if user.get("db_role") != "admin":
@@ -90,10 +193,10 @@ def require_admin(user: dict = Depends(get_current_user)):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:5175", "chrome-extension://*"],
-    allow_credentials=True,
+    allow_origins=os.getenv("WEB_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(","),
+    allow_credentials=False,
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["Authorization", "Content-Type", "X-Workspace-Id"],
 )
 
 
@@ -108,13 +211,13 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     logger.warning("Validation error for request %s %s", request.method, request.url.path)
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-        content={"error": "validation_error", "detail": exc.errors()},
+        content={"error": "validation_error", "detail": "Invalid request. Check field values and lengths."},
     )
 
 
 @app.exception_handler(Exception)
 async def generic_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.exception("Unhandled error for request %s %s", request.method, request.url.path)
+    logger.error("Unhandled error for request %s %s", request.method, request.url.path)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"error": "internal_error", "detail": "An unexpected error occurred."},
@@ -122,19 +225,25 @@ async def generic_exception_handler(request: Request, exc: Exception) -> JSONRes
 
 
 @app.get("/health", response_model=HealthResponse)
-async def health(service: ComplianceService = Depends(get_service)) -> HealthResponse:
-    return HealthResponse(ok=True, service="complylens-api", policy_chunks=service.policy_chunk_count)
+def health():
+    return HealthResponse(ok=True, service="complylens-api", policy_chunks=0)
+
+
+@app.exception_handler(ValueError)
+async def bad_request(request, exc):
+    return JSONResponse({"detail": "Check for duplicate invitations, invalid policies or library limits."}, 400)
 
 
 @app.post("/settings/company", response_model=CompanySettings)
-async def update_company(payload: CompanySettings, user: dict = Depends(require_admin), service: ComplianceService = Depends(get_service)) -> CompanySettings:
+def update_company(payload: CompanySettings, user: dict = Depends(require_admin), service: ComplianceService = Depends(get_service)) -> CompanySettings:
+    payload.organizationId = user["workspace"]
     settings = service.update_settings(payload)
     logger.info("updated company settings threshold=%s", payload.threshold)
     return settings
 
 
 @app.post("/upload-policy")
-async def upload_policy(
+def upload_policy(
     file: UploadFile = File(...),
     policy_name: str = Form("Uploaded Company Policy"),
     section: str = Form("Company policy"),
@@ -143,13 +252,10 @@ async def upload_policy(
     user: dict = Depends(require_admin),
     service: ComplianceService = Depends(get_service),
 ) -> dict[str, Any]:
-    try:
-        raw_bytes = await file.read()
-        text = extract_text_from_bytes(raw_bytes, file.filename)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not text.strip():
-        raise HTTPException(status_code=400, detail="Uploaded policy did not contain extractable text.")
+    raw_bytes, text = parse_upload(file, 250_000)
+    policy_name = policy_name.strip()
+    if not policy_name or "/" in policy_name or max(map(len, [policy_name, section, owner, department])) > 140:
+        raise HTTPException(400, "Check policy name and metadata lengths.")
 
     references = service.upload_policy(
         text=text,
@@ -205,7 +311,7 @@ def policy_file(policy: str, version: int | None = None, user: dict = Depends(re
             path=file_path,
             media_type=mime_type,
             filename=filename,
-            content_disposition_type="inline",
+            content_disposition_type="attachment",
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -241,38 +347,17 @@ def update_employee_status(employee_id: str, status: str, user: dict = Depends(r
 
 @app.get("/sessions")
 def sessions(department: str | None = None, user: dict = Depends(get_current_user), service: ComplianceService = Depends(get_service)):
-    is_admin = user.get("db_role") == "admin"
-    employee_id = user.get("db_id") if not is_admin else None
-    
-    user_dept = user.get("department", "General")
-    if is_admin and user_dept not in ("Compliance", "General"):
-        if department is None or department == "All":
-            department = user_dept
-        elif department != user_dept:
-            raise HTTPException(status_code=403, detail=f"Admin access restricted to {user_dept} department.")
-            
-    return service.list_sessions(department, employee_id=employee_id)
+    return service.list_sessions(department, employee_id=None if user["db_role"] == "admin" else user["db_id"])
 
 
 @app.get("/audit-events")
 def audit_events(department: str | None = None, user: dict = Depends(get_current_user), service: ComplianceService = Depends(get_service)):
-    is_admin = user.get("db_role") == "admin"
-    employee_id = user.get("db_id") if not is_admin else None
-    
-    user_dept = user.get("department", "General")
-    if is_admin and user_dept not in ("Compliance", "General"):
-        if department is None or department == "All":
-            department = user_dept
-        elif department != user_dept:
-            raise HTTPException(status_code=403, detail=f"Admin access restricted to {user_dept} department.")
-            
-    return service.list_audit_events(department, employee_id=employee_id)
+    return service.list_audit_events(department, employee_id=None if user["db_role"] == "admin" else user["db_id"])
 
 
 @app.get("/reports/summary")
-def reports_summary(role: str = "admin", department: str | None = None, user: dict = Depends(get_current_user), service: ComplianceService = Depends(get_service)):
-    employee_id = user.get("db_id") if user.get("db_role") != "admin" else None
-    return service.report_summary(role=role, department=department, employee_id=employee_id)
+def reports_summary(department: str | None = None, user: dict = Depends(get_current_user), service: ComplianceService = Depends(get_service)):
+    return service.report_summary(role=user["db_role"], department=department, employee_id=user["db_id"])
 
 
 @app.patch("/audit-events/{event_id}/reviewed")
@@ -284,18 +369,24 @@ def mark_audit_reviewed(event_id: str, user: dict = Depends(require_admin), serv
 
 
 @app.post("/analyze", response_model=ComplianceReport)
-async def analyze(payload: AnalyzeRequest, user: dict = Depends(get_current_user), service: ComplianceService = Depends(get_service)) -> ComplianceReport:
+def analyze(payload: AnalyzeRequest, user: dict = Depends(get_current_user), service: ComplianceService = Depends(get_service)) -> ComplianceReport:
+    if user.get("extension"):
+        payload.documentName = "gmail-draft"
+        payload.team = "Gmail"
+        payload.department = user["department"]
     if not payload.text.strip():
         raise HTTPException(status_code=400, detail="Text is required for analysis.")
 
-    employee_id = user.get("db_id")
+    if user["db_role"] != "admin":
+        payload.department = user["department"]
+    employee_id = user["db_id"]
     report = service.analyze(payload, employee_id=employee_id)
     logger.info("analysis completed score=%s violations=%s", report.score, report.flaggedSections)
     return report
 
 
 @app.post("/analyze-upload")
-async def analyze_upload(
+def analyze_upload(
     file: UploadFile = File(...),
     threshold: float = Form(0.62),
     department: str = Form("General"),
@@ -303,16 +394,13 @@ async def analyze_upload(
     user: dict = Depends(get_current_user),
     service: ComplianceService = Depends(get_service),
 ) -> dict[str, Any]:
-    try:
-        text = await extract_text_from_upload(file)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    if not text.strip():
-        raise HTTPException(status_code=400, detail="Uploaded document did not contain extractable text.")
-
-    payload = AnalyzeRequest(text=text, documentName=file.filename, threshold=threshold, department=department, team=team)
-    employee_id = user.get("db_id")
+    _, text = parse_upload(file, 80000)
+    if len(team) > 80 or len(department) > 60 or not 0 <= threshold <= 1:
+        raise HTTPException(400, "Invalid document settings.")
+    payload = AnalyzeRequest(text=text, threshold=threshold, department=department, team=team)
+    if user["db_role"] != "admin":
+        payload.department = user["department"]
+    employee_id = user["db_id"]
     report = service.analyze(payload, employee_id=employee_id)
     logger.info("upload analysis completed score=%s violations=%s", report.score, report.flaggedSections)
     return {"text": text, "report": report.model_dump()}

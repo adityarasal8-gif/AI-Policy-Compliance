@@ -19,13 +19,16 @@ class SQLiteStateStore:
 
     def load_references(self) -> list[PolicyReference] | None:
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM policy_references").fetchall()
+            rows = conn.execute("SELECT * FROM policy_references ORDER BY rowid").fetchall()
         if not rows:
-            return None
+            with self._connect() as conn:
+                if not conn.execute("SELECT 1 FROM settings WHERE key = 'indexed'").fetchone():
+                    return None
         return [PolicyReference(**dict(row)) for row in rows]
 
     def save_references(self, references: list[PolicyReference]) -> None:
         with self._connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO settings VALUES ('indexed', '1')")
             conn.execute("DELETE FROM policy_references")
             for ref in references:
                 data = ref.model_dump(mode="json")
@@ -84,7 +87,7 @@ class SQLiteStateStore:
         if employee_id:
             conditions.append("employeeId = ?")
             params.append(employee_id)
-        elif department and department not in ("All", "General"):
+        if department and department != "All":
             conditions.append("department = ?")
             params.append(department)
             
@@ -121,7 +124,7 @@ class SQLiteStateStore:
         if employee_id:
             conditions.append("employeeId = ?")
             params.append(employee_id)
-        elif department and department not in ("All", "General"):
+        if department and department != "All":
             conditions.append("department = ?")
             params.append(department)
             
@@ -168,7 +171,7 @@ class SQLiteStateStore:
         if employee_id:
             conditions.append("employeeId = ?")
             params.append(employee_id)
-        elif department and department not in ("All", "General"):
+        if department and department != "All":
             conditions.append("department = ?")
             params.append(department)
             
@@ -266,9 +269,8 @@ class SQLiteStateStore:
         conn = sqlite3.connect(self.path, timeout=10.0)
         conn.row_factory = sqlite3.Row
         try:
-            # We don't automatically use `with conn:` here because callers 
-            # already do `with self._connect() as conn:` which handles the transaction.
-            yield conn
+            with conn:
+                yield conn
         finally:
             conn.close()
 

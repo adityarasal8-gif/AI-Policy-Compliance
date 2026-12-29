@@ -2,19 +2,21 @@ import pytest
 from fastapi.testclient import TestClient
 from pathlib import Path
 
-from app.main import app, get_current_user
-from app.services import ComplianceService
+from backend.app.main import app, get_current_user, get_service
+from backend.app.services import ComplianceService
 
 client = TestClient(app)
 
 # Setup a test service using an in-memory DB or a temporary DB
-@pytest.fixture(scope="session", autouse=True)
-def setup_test_service(tmp_path_factory):
+@pytest.fixture(autouse=True)
+def setup_test_service(tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("ENABLE_LLM_ANALYSIS", "false")
     data_dir = tmp_path_factory.mktemp("data")
     db_path = data_dir / "test_state.sqlite3"
     service = ComplianceService(db_path)
-    app.state.service = service
+    app.dependency_overrides[get_service] = lambda: service
     yield service
+    app.dependency_overrides.clear()
 
 def mock_admin_user():
     return {"email": "admin@test.com", "uid": "test-admin", "db_role": "admin", "department": "General"}
@@ -106,7 +108,8 @@ def test_analyze_violation():
     assert response.status_code == 200
     data = response.json()
     # It should detect a violation or at least not fail
-    assert "score" in data
+    assert data["flaggedSections"] >= 1
+    assert data["status"] != "ready"
 
 def test_rewrite_empty():
     override_auth("employee")
