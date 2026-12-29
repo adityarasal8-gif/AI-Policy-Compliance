@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Activity, Bot, CheckCircle2, Download, FileText, GitBranch, MailCheck, ShieldCheck } from "lucide-react";
+import { Activity, CheckCircle2, Download, FileText, GitBranch, ShieldCheck } from "lucide-react";
 import useSWR from "swr";
 import { useAuth } from "../auth/useAuth";
 import { PanelTitle } from "../components/common/PanelTitle";
@@ -9,7 +9,7 @@ import { maskSensitiveText, redactDocumentName } from "../lib/privacy";
 import type { AuditEvent, SavedSession } from "@complylens/shared";
 
 type AuditEventRow = AuditEvent & { tone?: string };
-const departments = ["All", "Legal", "Sales", "HR", "Security", "Finance"];
+const departments = ["All", "General", "Legal", "Sales", "HR", "Security", "Finance"];
 
 export function ActivityPage() {
   const { profile } = useAuth();
@@ -69,11 +69,10 @@ export function ActivityPage() {
         <div className="workspace-command-bar compact-command-bar">
           <div>
             <h1>{role === "admin" ? "Audit Trail" : "Session History"}</h1>
-            <p>{role === "admin" ? "Filter, review, and export scans, rewrites, uploads, policy retrieval, and extension events." : "See your previous compliance checks and what happened in each one."}</p>
+            <p>{role === "admin" ? "Review decisions and export workspace activity." : "See your previous compliance checks and what happened in each one."}</p>
           </div>
           <div className="workspace-command-status">
             <span><GitBranch size={15} /> {role === "admin" ? `${visibleAuditEvents.length} events shown` : `${savedSessions.length} saved checks`}</span>
-            <span><MailCheck size={15} /> Saved activity</span>
           </div>
         </div>
 
@@ -115,7 +114,7 @@ export function ActivityPage() {
         ) : (
           <div className="audit-workspace">
             <section className="ops-card audit-control-card">
-              <PanelTitle label="Audit controls" title="Working review queue" />
+
               <div className="audit-filter-row">
                 {(["all", "open", "reviewed"] as const).map((item) => (
                   <button className={filter === item ? "active" : ""} key={item} onClick={() => setFilter(item)} type="button">
@@ -134,13 +133,12 @@ export function ActivityPage() {
                 Export CSV
               </button>
               <div className="insight-list">
-                <div><Bot size={16} />{visibleAuditEvents.length} backend audit events loaded</div>
                 <div><ShieldCheck size={16} />{visibleAuditEvents.filter((event) => event.status === "open").length} open items awaiting review</div>
               </div>
             </section>
 
             <section className="ops-card wide">
-              <PanelTitle label="Compliance log" title="Operational history" />
+              <h2>Activity</h2>
               <div className="activity-feed audit-feed">
                 {visibleAuditEvents.length ? visibleAuditEvents.map((activity) => (
                   <article className={`activity-item tone-${activity.tone}`} key={activity.id}>
@@ -151,7 +149,7 @@ export function ActivityPage() {
                       <small>{activity.owner} · {activity.status}</small>
                     </div>
                     <div className="audit-actions">
-                      <time>{activity.time}</time>
+                      <time dateTime={activity.time}>{new Date(activity.time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
                       {activity.status === "open" && (
                         <button onClick={() => void markReviewed(activity.id)} type="button">
                           Mark reviewed
@@ -164,7 +162,7 @@ export function ActivityPage() {
                     <Activity size={16} />
                     <div>
                       <strong>No audit events yet</strong>
-                      <span>Once admins upload policies, toggle rules, or users run checks, the backend audit log will appear here.</span>
+                      <span>Change filters or run a check to see activity.</span>
                     </div>
                   </article>
                 )}

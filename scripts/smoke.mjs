@@ -55,7 +55,27 @@ try {
   await page.locator("input[name=password]").fill(password);
   await page.locator("button.auth-submit").click();
   await page.getByRole("heading",{name:"Admin Dashboard"}).waitFor();
+  async function checkLayout(name) {
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({width, height: 840});
+      await page.evaluate(() => window.scrollTo({top:0,behavior:"instant"}));
+      await page.waitForTimeout(250);
+      const layout = await page.evaluate(() => ({
+        active: document.querySelectorAll(".workspace-sidebar-nav .active").length,
+        width: document.documentElement.scrollWidth,
+        nested: [...document.querySelectorAll(".workspace-main, .ops-dashboard, .page-panel")]
+          .some(el => el.scrollHeight > el.clientHeight && ["auto","scroll"].includes(getComputedStyle(el).overflowY))
+      }));
+      console.log(name, width, layout);
+      await page.screenshot({path:"dist/"+name+"-"+width+".png"});
+      assert.equal(layout.width, width);
+      assert.equal(layout.active, 1);
+      assert.equal(layout.nested, false);
+    }
+  }
+  await checkLayout("overview");
   await page.getByRole("link",{name:"Scan",exact:true}).click();
+  await checkLayout("scan");
   await page.locator(".composer-textarea").fill("Please fix this damn report by Friday.");
   await page.locator(".live-check mark").filter({hasText:"damn"}).first().waitFor();
   const flagged = await ctx.request.post(api+"/analyze", {headers, data:{text:"You are an idiot.", preview:true}});
@@ -63,6 +83,7 @@ try {
   await page.getByRole("button",{name:"Run Analysis",exact:true}).click();
   const highlight = page.locator(".highlight-preview .inline-flag");
   assert.equal(await highlight.innerText(), "damn");
+  await checkLayout("results");
   assert.equal(await page.getByLabel("Editable compliance draft").inputValue(), "Please fix this damn report by Friday.");
   await page.getByRole("button",{name:"Apply suggestion"}).click();
   assert.equal(await page.getByLabel("Editable compliance draft").inputValue(), "Please fix this report by Friday.");
@@ -72,11 +93,16 @@ try {
   await page.getByRole("link",{name:"Policies",exact:true}).click();
   await page.locator(".policy-upload-card input").setInputFiles({name:"Test.txt",mimeType:"text/plain",buffer:Buffer.from("Never publish project Falcon.")});
   await page.getByText("Test",{exact:true}).first().waitFor();
+  await checkLayout("policies");
   await page.getByRole("link",{name:"Reports",exact:true}).click();
   await page.getByText("High-risk checks",{exact:true}).waitFor();
+  await checkLayout("reports");
   await page.getByRole("link",{name:"Audit Trail",exact:true}).click();
   await page.getByText("Document analyzed").first().waitFor();
+  await checkLayout("audit");
   await page.getByRole("link",{name:"Settings",exact:true}).click();
+  await page.getByRole("button",{name:"Create scan key"}).waitFor();
+  await checkLayout("settings");
   await page.getByRole("button",{name:"Create scan key"}).click();
   const key = await page.getByLabel("Gmail scan key").inputValue();
   assert.ok(key.startsWith("clx_"));
@@ -112,6 +138,13 @@ try {
   assert.equal(await gmail.locator("#composeBody").innerText(), "Please fix this f**king report.");
   await gmail.getByText("Apply rewrite",{exact:true}).first().click();
   await gmail.locator("#composeBody").filter({hasText:"Please fix this report."}).waitFor();
+  if (process.argv.includes("--published")) {
+    await gmail.locator("#composeBody").fill("This is bullshit. Please review by Friday.");
+    await gmail.locator("#complylens-tooltip").filter({hasText:"I have concerns about this."}).waitFor();
+    assert.equal(await gmail.locator("#composeBody").innerText(), "This is bullshit. Please review by Friday.");
+    await gmail.getByText("Apply rewrite",{exact:true}).first().click();
+    await gmail.locator("#composeBody").filter({hasText:"I have concerns about this. Please review by Friday."}).waitFor();
+  }
   console.log("Gmail simulator with unpacked MV3 extension and deployed API passed");
   await page.getByRole("button",{name:"Revoke scan key"}).click();
   await page.getByText("Scan key revoked.").waitFor();

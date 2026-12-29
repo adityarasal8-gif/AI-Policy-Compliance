@@ -1,218 +1,130 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
+import { Link } from "react-router-dom";
 import useSWR from "swr";
-import { AlertTriangle, BarChart3, CheckCircle2, ClipboardCheck, MessageSquareWarning, RefreshCw, TrendingDown, UserCheck } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import type { ReportSummary } from "@complylens/shared";
 import { useAuth } from "../auth/useAuth";
-import { PanelTitle } from "../components/common/PanelTitle";
 import { getReportSummary } from "../api/complianceApi";
 import { WorkspaceShell } from "../layouts/WorkspaceShell";
-import { redactDocumentName } from "../lib/privacy";
 
-const departments = ["All", "Legal", "Sales", "HR", "Security", "Finance"];
+const departments = ["All", "General", "Legal", "Sales", "HR", "Security", "Finance"];
 
-const initialSummary: ReportSummary = {
-  role: "admin",
-  generatedAt: new Date().toISOString(),
-  metrics: [
-    { label: "Messages checked", value: 0, suffix: "", delta: "-", tone: "neutral" },
-    { label: "Issues caught", value: 0, suffix: "", delta: "-", tone: "warning" },
-    { label: "Compliance quality", value: 100, suffix: "%", delta: "-", tone: "success" },
-    { label: "Review queue", value: 0, suffix: "", delta: "-", tone: "neutral" }
-  ],
-  departmentRisk: [],
-  policyViolations: [],
-  trend: [0],
-  recentSessions: [],
-  auditEvents: [],
-  executiveInsights: [],
-  actionPlan: [],
-  evidenceExports: []
-};
-
-function ReportsView({ role }: { role: "admin" | "employee" }) {
-  const [department, setDepartment] = useState("All");
-  const { error, data: summaryData, isLoading: loading } = useSWR(
-    ["reportSummary", role, department],
-    () => getReportSummary(role, department),
-    { fallbackData: initialSummary }
-  );
-  const summary = summaryData as ReportSummary;
-  const isAdmin = role === "admin";
-
-  const maxTrend = useMemo(() => Math.max(...summary.trend, 1), [summary.trend]);
-  const metricByLabel = (label: string) => summary.metrics.find((metric) => metric.label === label);
-  const insightByTitle = (title: string) => summary.executiveInsights.find((insight) => insight.title === title);
-  const readiness = metricByLabel("Ready to send");
-  const rewriteWork = metricByLabel("Fixes needed");
-  const safety = metricByLabel("Writing safety");
-  const topDepartment = insightByTitle("Top risky department");
-  const reviewerSla = insightByTitle("Reviewer SLA");
-  const repeatPattern = insightByTitle("Most cited policy");
-  const improvement = insightByTitle("Plain-language improvement");
-  const savedByAi = insightByTitle("Findings") ?? insightByTitle("Ready to send");
-  const visibleMetrics = isAdmin ? summary.metrics.filter((metric) => metric.label !== "Risk value protected") : summary.metrics;
-  const statusRows = isAdmin
-    ? summary.departmentRisk.map((item) => ({ id: item.label, label: item.label, value: item.value, tone: item.tone, status: item.tone === "danger" ? "Coaching required" : "Monitor" }))
-    : summary.recentSessions.map((session) => ({
-        id: session.id,
-        label: redactDocumentName(session.documentName),
-        value: 100 - session.score,
-        tone: session.status === "blocked" ? "danger" as const : session.flaggedSections ? "warning" as const : "success" as const,
-        status: session.status === "blocked" ? "Manager review" : session.flaggedSections ? "Needs rewrite" : "Clean"
-      }));
-
+function Breakdown({ title, items }: { title: string; items: ReportSummary["departmentRisk"] }) {
   return (
-    <WorkspaceShell role={role}>
-      <section className="ops-dashboard simple-dashboard">
-        <div className="workspace-command-bar">
-          <div>
-            <h1>{isAdmin ? "Compliance Control Report" : "My Safe-Send Report"}</h1>
-            <p>{isAdmin ? "See where risky communication is coming from, what needs review, and which policies are creating the most work." : "See which drafts are ready, which need a rewrite, and what language to avoid next time."}</p>
-          </div>
-          <div className="workspace-command-status">
-            <span>{isAdmin ? <TrendingDown size={15} /> : <UserCheck size={15} />} {isAdmin ? "Admin report" : "Personal report"}</span>
-            <span><RefreshCw size={15} /> {error ? "Reports unavailable" : loading ? "Syncing" : "Backend data"}</span>
-          </div>
+    <section className="report-panel">
+      <h2>{title}</h2>
+      <p>Share of findings across the last 50 checks</p>
+      {items.map(item => (
+        <div className="breakdown" key={item.label}>
+          <span>{item.label}</span>
+          <strong>{item.value}%</strong>
+          <div><i style={{ width: item.value + "%" }} /></div>
         </div>
+      ))}
+      {!items.length && <p className="report-empty">No findings for this selection.</p>}
+    </section>
+  );
+}
 
-        {isAdmin && (
-          <div className="audit-filter-row report-filter-row">
-            <BarChart3 size={16} />
-            <span>Department</span>
-            <select value={department} onChange={(event) => setDepartment(event.target.value)}>
-              {departments.map((item) => <option key={item}>{item}</option>)}
-            </select>
-          </div>
+function ReportContent({ summary }: { summary: ReportSummary }) {
+  const admin = summary.role === "admin";
+  const maxTrend = Math.max(...summary.trend, 1);
+  return (
+    <>
+      <div className="report-metrics">
+        {summary.metrics.map(metric => (
+          <article key={metric.label}>
+            <span>{metric.label}</span>
+            <strong>{metric.value.toLocaleString()}{metric.suffix}</strong>
+            <small>{metric.delta}</small>
+          </article>
+        ))}
+      </div>
+      <div className="report-pair">
+        {admin && <Breakdown title="By department" items={summary.departmentRisk} />}
+        <Breakdown title="By policy" items={summary.policyViolations} />
+        {!admin && (
+          <section className="report-panel">
+            <h2>Recent drafts</h2>
+            {summary.recentSessions.map(session => (
+              <div key={session.id} className="report-line">
+                <span>{new Date(session.createdAt).toLocaleString()}</span>
+                <strong>{session.flaggedSections} findings</strong>
+              </div>
+            ))}
+            {!summary.recentSessions.length && <p>No drafts checked yet.</p>}
+            <Link to="/history">View history <ArrowUpRight size={15} /></Link>
+          </section>
         )}
-
-        {!isAdmin && (
-          <section className="report-decision-banner employee">
-            <div>
-              <span>Before you send</span>
-              <h2>{readiness?.value ?? 0}{readiness?.suffix ?? "%"} ready-to-send rate</h2>
-              <p>{rewriteWork?.value ?? 0} rewrite items need attention. {safety?.value ?? 0}% average writing safety across recent drafts.</p>
-            </div>
-            <strong>{summary.evidenceExports.filter((item) => item.value === "Clean").length}/{summary.evidenceExports.length || 1}</strong>
-            <small>recent drafts clean</small>
-          </section>
-        )}
-
-        <div className="report-evidence-strip">
-          {visibleMetrics.map((metric) => (
-            <article className={`report-proof-pill tone-${metric.tone}`} key={metric.label}>
-              <span>{metric.label}</span>
-              <strong>{metric.suffix === "$" ? "$" : ""}{metric.value.toLocaleString()}{metric.suffix === "$" ? "" : metric.suffix}</strong>
-              <small>{metric.delta}</small>
-            </article>
-          ))}
-        </div>
-
-        <div className="report-control-grid">
-          <section className="ops-card report-control-primary">
-            <PanelTitle label={isAdmin ? "Organization risk exposure" : "Communication readiness"} title={isAdmin ? "Where leadership should act first" : "Ready, rewrite, or manager review"} />
-            <div className="report-status-list">
-              {statusRows.map((item, index) => (
-                <article className={`report-status-row tone-${item.tone}`} key={`${item.id}-${index}`}>
-                  <div>
-                    <strong>{item.label}</strong>
-                    <small>{item.status}</small>
-                  </div>
-                  <div className="mini-risk-meter"><i style={{ width: `${Math.max(item.value, 4)}%` }} /></div>
-                  <span>{item.value}%</span>
-                </article>
-              ))}
-              {!statusRows.length && <div className="empty-mini">Run scans to build a decision-ready report.</div>}
-            </div>
-          </section>
-
-          <section className="ops-card report-action-card">
-            <PanelTitle label={isAdmin ? "Operational action queue" : "AI writing coaching"} title={isAdmin ? "Prioritized work queue" : "What to fix next"} />
-            <div className="report-action-list">
-              {summary.actionPlan.map((item, index) => (
-                <article className={`report-action priority-${item.priority}`} key={`${item.label}-${item.owner}-${index}`}>
-                  <span>{item.priority}</span>
-                  <strong>{item.label}</strong>
-                  <small>{item.owner}</small>
-                  <p>{item.detail}</p>
-                </article>
-              ))}
-              {!summary.actionPlan.length && <div className="empty-mini">No action required yet. Run more checks to create a coaching queue.</div>}
-            </div>
-          </section>
-        </div>
-
-        <div className="report-decision-grid">
-          <section className="ops-card">
-            <PanelTitle label={isAdmin ? "Policy failure intelligence" : "Repeated risk patterns"} title={isAdmin ? "Policies employees struggle with" : "Patterns detected in your drafts"} />
-            <div className="report-brief-list">
-              {summary.policyViolations.map((item, index) => (
-                <article key={`${item.label}-${index}`}>
-                  <MessageSquareWarning size={16} />
-                  <div>
-                    <strong>{item.label}</strong>
-                    <span>{isAdmin ? "Needs training examples and policy clarification." : "Review this policy before sending similar drafts."}</span>
-                  </div>
-                  <em>{item.value}%</em>
-                </article>
-              ))}
-              {!summary.policyViolations.length && <div className="empty-mini">No repeated policy risks yet.</div>}
-            </div>
-          </section>
-
-          <section className="ops-card">
-            <PanelTitle label={isAdmin ? "Teams needing coaching" : "Draft checks"} title={isAdmin ? "Department with most findings" : "Recent results"} />
-            <div className="report-single-insight">
-              <strong>{isAdmin ? (topDepartment?.value ?? "No team yet") : (savedByAi?.value ?? "0")}</strong>
-              <span>{isAdmin ? (topDepartment?.title ?? "Team coaching") : (savedByAi?.title ?? "Drafts protected")}</span>
-              <p>{isAdmin ? (topDepartment?.detail ?? "Department coaching recommendations appear after scans.") : (savedByAi?.detail ?? "Run checks to see what risks were prevented.")}</p>
-            </div>
-          </section>
-
-          <section className="ops-card">
-            <PanelTitle label={isAdmin ? "Reviewer operations" : "Policy understanding"} title={isAdmin ? "SLA and escalation pressure" : "What needs attention"} />
-            <div className="report-single-insight">
-              <strong>{isAdmin ? (reviewerSla?.value ?? "0 open") : (repeatPattern?.value ?? "No pattern yet")}</strong>
-              <span>{isAdmin ? (reviewerSla?.title ?? "Reviewer SLA") : (repeatPattern?.title ?? "Policy understanding score")}</span>
-              <p>{isAdmin ? (reviewerSla?.detail ?? "Open reviewer actions appear here.") : (repeatPattern?.detail ?? "Most cited policies will appear after more scans.")}</p>
-            </div>
-          </section>
-        </div>
-
-        <div className="report-evidence-grid">
-          <section className="ops-card team-policy-card">
-            <PanelTitle label={isAdmin ? "Audit readiness" : "Recent checked drafts"} title={isAdmin ? "Evidence packets worth exporting" : "Recent outcomes"} />
-            <div className="report-export-list">
-              {summary.evidenceExports.map((item, index) => (
-                <article className={`report-export-row tone-${item.tone}`} key={`${item.title}-${index}`}>
-                  {isAdmin ? <ClipboardCheck size={17} /> : item.value === "Clean" ? <CheckCircle2 size={17} /> : <AlertTriangle size={17} />}
-                  <div>
-                    <strong>{item.title}</strong>
-                    <small>{item.detail}</small>
-                  </div>
-                  <span>{item.value}</span>
-                </article>
-              ))}
-            </div>
-          </section>
-
-          <section className="ops-card">
-            <PanelTitle label={isAdmin ? "Control timeline" : "Improvement timeline"} title={isAdmin ? "Findings by scan date" : "Plain-language progress"} />
-            <div className="trend-chart report-outcome-chart">
-              {summary.trend.map((point, index) => <i key={`${point}-${index}`} style={{ height: `${(point / maxTrend) * 100}%` }} />)}
-            </div>
-            <div className="report-value-note">
-              {isAdmin ? "Finding counts from the 50 most recent scans, grouped by date." : `${improvement?.detail ?? "Fewer tall bars means fewer risky phrases in your drafts."}`}
-            </div>
-          </section>
-        </div>
+      </div>
+      <section className="report-panel">
+        <header>
+          <h2>{admin ? "Review queue" : "Writing suggestions"}</h2>
+          <Link to={admin ? "/audit" : "/employee"}>{admin ? "Audit trail" : "Check a draft"} <ArrowUpRight size={15} /></Link>
+        </header>
+        {summary.actionPlan.map((item, index) => (
+          <article className="queue-item" key={index}>
+            <span data-priority={item.priority}>{item.priority}</span>
+            <div><strong>{item.label}</strong><p>{item.detail}</p></div>
+            <small>{item.owner}</small>
+          </article>
+        ))}
+        {!summary.actionPlan.length && <p>No pending actions.</p>}
       </section>
-    </WorkspaceShell>
+      <div className="report-pair">
+        <section className="report-panel">
+          <h2>Findings by date</h2>
+          <p>Last 50 checks, grouped by scan date</p>
+          {summary.trendDates?.map((date, index) => (
+            <div className="trend-row" key={date}>
+              <time dateTime={date}>{date}</time>
+              <div><i style={{ width: (summary.trend[index] / maxTrend) * 100 + "%" }} /></div>
+              <strong>{summary.trend[index]}</strong>
+            </div>
+          ))}
+          {!summary.trendDates?.length && <p className="report-empty">No scan dates available.</p>}
+        </section>
+        <section className="report-panel">
+          <h2>{admin ? "Audit evidence" : "Recent outcomes"}</h2>
+          {summary.evidenceExports.map((item, index) => (
+            <div key={index} className="report-line">
+              <span>{admin ? item.title : item.detail}</span><strong>{item.value}</strong>
+            </div>
+          ))}
+          {!summary.evidenceExports.length && <p>No results yet.</p>}
+        </section>
+      </div>
+    </>
   );
 }
 
 export function AnalyticsPage() {
   const { profile, user } = useAuth();
   const role = profile?.role === "admin" ? "admin" : "employee";
-
-  return <ReportsView role={role} />;
+  const [department, setDepartment] = useState("All");
+  const { error, data, mutate } = useSWR(
+    ["reportSummary", user?.uid, profile?.workspaceId, role, department],
+    () => getReportSummary(role, department)
+  );
+  return (
+    <WorkspaceShell role={role}>
+      <section className="ops-dashboard simple-dashboard reports">
+        <div className="workspace-command-bar">
+          <div>
+            <h1>{role === "admin" ? "Reports" : "My reports"}</h1>
+            <p>{role === "admin" ? "Checks, findings and open reviews across your workspace." : "Your recent checks and suggested changes."}</p>
+          </div>
+          {role === "admin" && (
+            <label className="report-filter">Department
+              <select value={department} onChange={event => setDepartment(event.target.value)}>
+                {departments.map(item => <option key={item} value={item}>{item === "All" ? "All departments" : item}</option>)}
+              </select>
+            </label>
+          )}
+        </div>
+        {error ? <p role="alert">Reports unavailable. <button onClick={() => void mutate()}>Try again</button></p>
+          : data ? <ReportContent summary={data} /> : <p role="status">Loading reports…</p>}
+      </section>
+    </WorkspaceShell>
+  );
 }

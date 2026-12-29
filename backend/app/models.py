@@ -165,6 +165,7 @@ class ReportSummary(BaseModel):
     departmentRisk: list[ReportBar]
     policyViolations: list[ReportBar]
     trend: list[int]
+    trendDates: list[str] = []
     recentSessions: list[SavedSession]
     auditEvents: list[AuditEvent]
     executiveInsights: list[ReportInsight] = []

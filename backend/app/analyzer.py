@@ -78,16 +78,47 @@ def conduct_suggestion(sentence: str) -> tuple[list[tuple[int, int]], str]:
         before, after = pending + sentence[cursor:start], sentence[end:]
         pending = ""
         word = match.group().casefold()
-        direct = re.search(r"\byou(?: are|['’]re) (?:such )?(?:an? )?$", before, re.I)
+        direct = re.search(r"\byou(?: are|['’]re)? (?:such )?(?:an? )?(?:(?:so|really|very|stupid) )?$", before, re.I)
         command = re.search(r"\bstop being (?:an? )?$", before, re.I)
         question = re.search(r"\b(why|where|when|how|who|what) the $", before, re.I)
         addressing = re.match(r" +(off|you)\b", after, re.I)
-        if question:
+        modifier = re.match(r" +(?!(?:and|but|for|if|at|in|on|to|with|about|from|by|of|as|because|is|was|are|again|today)\b)\w", after, re.I)
+        complaint = re.search(r"\b(this|that|it)(?: (?:is|was)|['’]s) (?:(?:total|complete|utter|absolute|a piece of|a load of) )?$", before, re.I)
+        evaluation = re.search(r"\b(is|was|are|were|sounds?|looks?|seems?|feels?) (?:an? |really |so |a piece of )?$", before, re.I)
+        expletive = word.startswith("f") and not word.endswith(("er", "ers", "face", "wit", "head"))
+        personal_question = re.search(r"\b(?:why )?are you (?:such )?(?:an? )?(?:so )?$", before, re.I)
+        indifference = re.search(r"\b(?:don['’]t|do not) give a $", before, re.I)
+        third_person = re.search(r"\b(he|she|they) (?:is|are) (?:such )?(?:an? )?$", before, re.I)
+        if personal_question and not modifier:
+            before = before[:personal_question.start()]
+            replacement = "could you explain your reasoning"
+        elif indifference:
+            before = before[:indifference.start()]
+            if about := re.match(r" +about\b", after, re.I):
+                end += about.end()
+                replacement = "would prefer to deprioritize"
+            else:
+                replacement = "have other priorities"
+        elif third_person and not modifier:
+            before = before[:third_person.start()]
+            pronoun = {"he": "his", "she": "her", "they": "their"}[third_person[1].lower()]
+            replacement = f"I disagree with {pronoun} approach"
+        elif question:
             before = before[:question.start()]
             replacement = question[1]
-        elif word in {"damn", "damned"} or word.endswith(("ing", "in")):
+        elif word.startswith("what ") or word == "wtf":
+            replacement = "what" if after.startswith(" ") else "what happened"
+        elif word.startswith("shut ") or word == "stfu":
+            replacement = "please let me finish"
+        elif word.startswith("pissed"):
+            replacement = "frustrated"
+        elif word.startswith(("go to ", "screw ", "piss ")):
+            replacement = "please give me some space"
+        elif expletive and addressing:
+            end += len(addressing.group())
+            replacement = "please give me some space"
+        elif word in {"damn", "damned"} or (expletive and word.endswith(("ing", "in"))):
             if after.startswith(" "):
-                # Drop an intensifier while retaining the context for a following insult.
                 pending = before
                 cursor = end + 1
                 continue
@@ -95,38 +126,51 @@ def conduct_suggestion(sentence: str) -> tuple[list[tuple[int, int]], str]:
         elif command:
             before = before[:command.start()]
             replacement = "please reconsider your approach"
-        elif direct and (not re.match(r"\s+\w", after) or re.match(r" (?:for|if|and|but)\b", after, re.I)):
+        elif direct and word == "stupid" and modifier and FOUL_LANGUAGE.match(after.lstrip()):
+            pending = before
+            cursor = end + 1
+            continue
+        elif word.endswith("ed") and expletive:
+            if up := re.match(r" +up\b", after, re.I):
+                end += up.end()
+                replacement = "mistaken" if evaluation else "made a mistake"
+            else:
+                replacement = "in trouble"
+        elif re.search(r", (?:you |you are )?$", before, re.I) and not after.strip(" .!?") and not expletive:
+            before = before[:before.rindex(",")]
+            replacement = ""
+        elif direct and (not modifier or word != "stupid"):
             before = before[:direct.start()]
             replacement = "I disagree with your approach"
-        elif before.casefold() == "you " and not after.startswith(" "):
-            before = ""
-            replacement = "I disagree with your approach"
-        elif word.startswith("what "):
-            replacement = "what"
-        elif word.startswith("shut ") or word == "stfu":
-            replacement = "please let me finish"
-        elif word.startswith("pissed"):
-            replacement = "frustrated"
-        elif word.startswith(("go to ", "screw ", "piss ")):
-            replacement = "please give me some space"
-        elif word.startswith("f") and addressing:
-            end += len(addressing.group())
-            replacement = "please give me some space"
-        elif word.startswith("f") and not before:
-            replacement = "I have concerns about" if after.startswith(" ") else "this is frustrating"
-        elif word == "wtf":
-            replacement = "what" if after.startswith(" ") else "what happened"
-        elif word in {"stupid", "crappy", "shitty"}:
-            replacement = "poor" if re.match(r"\s+\w", after) else "unhelpful"
+        elif complaint and not modifier:
+            before = before[:complaint.start()]
+            subject = complaint[1].lower()
+            replacement = f"I have concerns about {subject}"
+        elif evaluation and not modifier:
+            before = before[:evaluation.start()]
+            replacement = evaluation[1] + " worth revisiting"
+        elif expletive and not before:
+            replacement = "I have concerns about" if modifier else "this is frustrating"
+        elif word in {"stupid", "crappy"} or word.endswith("tty"):
+            replacement = "questionable" if modifier else "unhelpful"
         elif re.search(r"\b(?:this|that|the|your|my|their|our) $", before, re.I):
-            replacement = "problem" if not after.startswith(" ") else "difficult"
-        elif word.endswith(("shit", "crap")) and re.match(r" +\w", after):
-            replacement = "questionable"
-        elif re.search(r"\b(?:a|an|the) $", before, re.I):
+            replacement = "issue" if not modifier else "problematic"
+        elif re.search(r"\ban? $", before, re.I):
             before = re.sub(r"\ban $", "a ", before, flags=re.I)
-            replacement = "person I disagree with"
+            replacement = "questionable" if modifier else "person I disagree with"
+        elif modifier:
+            replacement = "questionable"
+        elif not before.strip():
+            if after.startswith(","):
+                replacement = "unfortunately"
+            elif word.startswith(("sh", "bull", "horse", "crap", "damn")):
+                replacement = "let’s take another look at this"
+            else:
+                replacement = "let’s keep the discussion respectful"
+        elif word.endswith("s"):
+            replacement = "people I disagree with"
         else:
-            replacement = "unacceptable"
+            replacement = "a concern"
         if not pieces and not before:
             replacement = replacement[:1].upper() + replacement[1:]
         pieces.extend((before, replacement))
@@ -285,7 +329,9 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
     high = sum(v.severity in ("high", "critical") for v in violations)
     incomplete = limited or not has_policies or "only (" in mode or "rejected" in mode
     status = "blocked" if high else "review" if count or incomplete else "ready"
-    summary = f"{mode} · {count} findings · {len(refs)} candidate clauses. Review before sharing."
+    findings_label = "finding" if count == 1 else "findings"
+    clauses_label = "candidate clause" if len(refs) == 1 else "candidate clauses"
+    summary = f"{count} {findings_label} · {len(refs)} {clauses_label} · {mode}. Review before sharing."
     if any(v.highlights for v in violations):
         summary = "Foul language flagged for review. " + summary
     if limited:

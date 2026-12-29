@@ -1,6 +1,6 @@
 import { ChangeEvent, useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
-import { ArrowRight, BadgeCheck, Database, FileSearch, GitBranch, Layers3, ShieldCheck, Sparkles, Upload } from "lucide-react";
+import { ArrowRight, BadgeCheck, FileSearch, Layers3, ShieldCheck, Sparkles, Upload } from "lucide-react";
 import { type PolicyReference } from "@complylens/shared";
 import { useAuth } from "../auth/useAuth";
 import { deletePolicyDocument, viewPolicyFile, comparePolicyVersions, listPolicyVersions, togglePolicyReference, uploadPolicyDocument } from "../api/complianceApi";
@@ -101,14 +101,10 @@ export function PoliciesPage() {
           <>
             <div className="workspace-command-bar compact-command-bar policies-command-bar">
               <div>
-                <span className="eyebrow">Policy memory</span>
-                <h1>Policy operations center</h1>
-                <p>Upload company rules, monitor indexing health, and manage the retrieval memory behind every scan.</p>
+                <h1>Policies</h1>
+                <p>Upload rules, check indexing and manage versions.</p>
               </div>
-              <div className="workspace-command-status">
-                <span><Database size={15} /> {policyVersions.length} policy files</span>
-                <span><GitBranch size={15} /> {error ? "Could not load policies" : "Policy versions"}</span>
-              </div>
+              {error && <p role="alert">Could not load policies.</p>}
             </div>
             {preview && <dialog className="policy-preview" ref={node => { if(node && !node.open) node.showModal(); }} onClose={() => setPreview("")}>
               <button className="primary-action" onClick={() => setPreview("")}>Close</button>
@@ -129,7 +125,7 @@ export function PoliciesPage() {
                     <small>Visible files in the policy library</small>
                   </div>
                   <div>
-                    <span className="summary-label"><Sparkles size={14} /> Coverage areas</span>
+                    <span className="summary-label"><Sparkles size={14} /> Policy owners</span>
                     <strong>{Array.from(new Set(policyVersions.map((policy) => policy.owner))).filter(Boolean).length}</strong>
                     <small>{policyVersions.length ? Array.from(new Set(policyVersions.map((policy) => policy.owner))).filter(Boolean).join(" · ") : "No policies loaded yet"}</small>
                   </div>
@@ -138,23 +134,19 @@ export function PoliciesPage() {
                 <div className="policy-upload-panel">
                   <div className="policy-section-head">
                     <div>
-                      <span className="eyebrow">Upload pipeline</span>
-                      <h2>Drop a policy file into the library</h2>
-                      <p>PDF, DOCX, Markdown, HTML, TXT and email exports are added as a single policy file entry.</p>
+                      <h2>Upload a policy</h2>
                     </div>
-                    <div className="policy-upload-note">
-                      <Upload size={18} />
-                      <span>{uploading ? "Processing file" : "Ready for upload"}</span>
-                    </div>
+                    <label className="report-filter">Department
+                      <select value={department} onChange={e => setDepartment(e.target.value)}>
+                        {["All","General","Sales","Legal","HR","Finance","Security"].map(d => <option key={d}>{d}</option>)}
+                      </select>
+                    </label>
                   </div>
-                  <label>Apply to department <select value={department} onChange={e => setDepartment(e.target.value)}>
-                    {["All","General","Sales","Legal","HR","Finance","Security"].map(d => <option key={d}>{d}</option>)}
-                  </select></label>
                   <label className="policy-upload-card">
                     <Upload size={22} />
                     <span>
                       <strong>{uploading ? "Uploading policy..." : "Choose a policy file"}</strong>
-                      <small>Click to browse. The backend adds the file to the library for checks and version compare.</small>
+                      <small>PDF, DOCX, Markdown, HTML, TXT or EML</small>
                     </span>
                     <ArrowRight size={18} />
                     <input accept=".pdf,.docx,.eml,.html,.htm,.md,.txt" disabled={uploading} onChange={uploadPolicy} type="file" />
@@ -164,8 +156,7 @@ export function PoliciesPage() {
                 <div className="policy-table-panel">
                   <div className="policy-section-head">
                     <div>
-                      <span className="eyebrow">Policy library</span>
-                      <h2>Loaded policy files</h2>
+                      <h2>Policy library</h2>
                     </div>
                     <span className="policy-count-pill">{policyVersions.length} files</span>
                   </div>

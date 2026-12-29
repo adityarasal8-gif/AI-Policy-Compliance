@@ -7,6 +7,7 @@
 @import "./styles/workspace.css";
 @import "./styles/pages.css";
 @import "./styles/responsive.css";
+@import "./styles/signed-in.css";
 
 .preview-note { padding: 10px 18px; background: #fff7df; color: #77490a; font-size: .85rem; border-radius: 12px; margin-bottom: 16px; }
 .connection-grid { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); margin-bottom: 18px; }
@@ -26,7 +27,7 @@
 .retrieval-panel article { padding-block: 12px; border-top:1px solid #e2e8f0; }
 .retrieval-panel summary, .result-finding-card summary { cursor:pointer; color:#4338ca; font-weight:600; }
 @media (max-width: 680px) {
-  .workspace-command-bar, .analysis-results-head { flex-direction:column; align-items:flex-start; }
+  .workspace-command-bar { flex-direction:column; align-items:flex-start; }
   .workspace-command-status, .policy-card-actions, .employee-invite-row { flex-wrap:wrap; }
   .workspace-main .settings-form, .workspace-main .ops-card, .employee-analysis-panel { min-width:0; max-width:100%; }
   .workspace-shell { grid-template-columns:minmax(0,1fr); }

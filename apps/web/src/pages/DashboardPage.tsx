@@ -1,6 +1,6 @@
 import { ChangeEvent, DragEvent, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
-import { AlertTriangle, ArrowUp, BarChart3, CheckCircle2, Database, Download, FileText, History, KeyRound, MailCheck, Paperclip, RefreshCw, ShieldCheck, UploadCloud, UsersRound } from "lucide-react";
+import { AlertTriangle, ArrowUp, BarChart3, CheckCircle2, Database, Download, FileText, History, MailCheck, Paperclip, RefreshCw, UploadCloud, UsersRound } from "lucide-react";
 import { Link } from "react-router-dom";
 import {
   applyRewrite,
@@ -29,7 +29,7 @@ const emptyReport: ComplianceReport = {
 const departments = ["General", "Legal", "Sales", "HR", "Security", "Finance"];
 
 export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
-  const { profile } = useAuth();
+  const { profile, user } = useAuth();
   const role = profile?.role ?? "employee";
   const [draft, setDraft] = useState("");
   const [originalText, setOriginalText] = useState("");
@@ -44,7 +44,7 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
   const [department, setDepartment] = useState(profile?.department || "General");
   const [team, setTeam] = useState("Outbound");
   const { error: adminError, data: adminSummary, isLoading: adminLoading } = useSWR(
-    role === "admin" && !scanner ? "dashboardAdminSummary" : null,
+    role === "admin" && !scanner ? ["dashboardAdminSummary", user?.uid, profile?.workspaceId] : null,
     async () => {
       const [health, policies, audits, employees, summary] = await Promise.all([
         membership(),
@@ -72,6 +72,10 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
   const blockedBeforeSend = adminSummary?.blockedBeforeSend ?? 0;
   
   const fileRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (hasRun) window.scrollTo({ top: 0, behavior: "instant" });
+  }, [hasRun, report]);
+
   const visibleViolations = report.violations;
   const activeViolation = visibleViolations.find((violation) => violation.id === activeId) ?? visibleViolations[0];
   const canAnalyze = Boolean(selectedFile || draft.trim());
@@ -124,7 +128,6 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
         setReport(result.report);
         setHasRun(true);
         setActiveId(result.report.violations[0]?.id ?? "");
-        setNotice({ kind: "success", text: `Analysis completed for ${redactDocumentName(selectedFile.name)}.` });
         return;
       }
 
@@ -134,7 +137,6 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
       setReport(nextReport);
       setHasRun(true);
       setActiveId(nextReport.violations[0]?.id ?? "");
-      setNotice({ kind: "success", text: "Analysis complete. Review the results below." });
     } catch (error) {
       if (id !== revision.current) return;
       setOriginalText(draft);
@@ -153,12 +155,12 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
   async function selectFile(file: File) {
     const id = ++revision.current;
     setSelectedFile(file);
+    setNotice(null);
     setDocumentName(file.name);
     setOriginalText("");
     setHasRun(false);
     setReport(emptyReport);
     setActiveId("");
-    setNotice({ kind: "success", text: `${redactDocumentName(file.name)} is ready. Click Run Analysis to scan it.` });
 
     if (file.size <= 5000000 && /\.(txt|md)$/i.test(file.name)) {
       const text = await file.text();
@@ -200,7 +202,7 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
     setNotice({ kind: "error", text: "Drop one supported document file here." });
   }
 
-  function startNextUpload() {
+  function startNewScan() {
     revision.current++;
     setDraft("");
     setOriginalText("");
@@ -210,7 +212,6 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
     setHasRun(false);
     setActiveId("");
     setNotice(null);
-    fileRef.current?.click();
   }
 
   async function applyViolationRewrite(violation: Violation) {
@@ -218,11 +219,10 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
       const nextDraft = applyRewrite(draft, violation);
       if (nextDraft === draft) throw new Error("Recheck the edited draft first.");
       edit(nextDraft);
-      setNotice({ kind: "success", text: "Suggestion applied. Run Analysis again to update the report." });
     } catch (error) {
       setNotice({
         kind: "error",
-        text: `Could not fetch backend rewrite. ${error instanceof Error ? error.message.slice(0, 120) : ""}`
+        text: `Could not apply the suggestion. ${error instanceof Error ? error.message.slice(0, 120) : ""}`
       });
     }
   }
@@ -254,7 +254,6 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
         <div>{v.rewrite}</div>
       </>}
     </div>)}
-    {stale && <strong>Draft changed. Run Analysis again to update the saved report.</strong>}
   </div>;
 
   if (role === "admin" && !scanner) {
@@ -264,72 +263,30 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
           <div className="workspace-command-bar compact-command-bar">
             <div>
               <h1>Admin Dashboard</h1>
-              <p>Manage policies, employee access, audit events, and real-world integration setup from one control surface.</p>
+              <p>Monitor checks and manage your workspace.</p>
             </div>
-            <div className="workspace-command-status">
-              <span><ShieldCheck size={15} /> Admin mode</span>
-              <Link className="primary-action" to="/scan">Check a draft</Link>
-            </div>
+            <Link className="primary-action" to="/scan"><FileText size={16} /> Check a draft</Link>
           </div>
 
-          {adminError && <p role="alert">Dashboard unavailable. Please refresh.</p>}
-          <div className="admin-dashboard-grid">
-            <Link className="admin-dashboard-card primary" to="/policies">
-              <Database size={20} />
-              <span>Policy memory</span>
-              <strong>{policyCount} files loaded</strong>
-              <small>{policyChunks} active clauses across policy versions.</small>
+          {adminError ? <p role="alert">Dashboard unavailable. Please refresh.</p> :
+            adminLoading ? <p role="status">Loading workspace…</p> :
+            <div className="overview-links">
+              <Link to="/admin/reports"><BarChart3 /><span>High-risk checks</span><strong>{blockedBeforeSend}</strong><small>View reports</small></Link>
+              <Link to="/audit"><History /><span>Open events</span><strong>{openAuditCount}</strong><small>Review audit trail</small></Link>
+              <Link to="/policies"><Database /><span>Policy files</span><strong>{policyCount}</strong><small>{policyChunks} active clauses</small></Link>
+              <Link to="/settings"><UsersRound /><span>Employees</span><strong>{employeeCount}</strong><small>Manage access</small></Link>
+            </div>}
+          <section className="report-panel">
+            <h2>Quick actions</h2>
+            <Link className="overview-action" to="/policies">
+              <UploadCloud size={20} />
+              <div><strong>Upload a policy</strong><p>Choose which rules to check against your drafts.</p></div>
             </Link>
-            <Link className="admin-dashboard-card" to="/audit">
-              <History size={20} />
-              <span>Audit trail</span>
-              <strong>{openAuditCount} open events</strong>
-              <small>Review scans, rewrites, uploads, and extension activity.</small>
+            <Link className="overview-action" to="/settings">
+              <MailCheck size={20} />
+              <div><strong>Connect Gmail</strong><p>Download the extension and create a temporary scan key.</p></div>
             </Link>
-            <Link className="admin-dashboard-card" to="/settings">
-              <KeyRound size={20} />
-              <span>Integrations</span>
-              <strong>API + Extension</strong>
-              <small>Connect the Gmail extension with a temporary scan key.</small>
-            </Link>
-            <Link className="admin-dashboard-card" to="/settings">
-              <UsersRound size={20} />
-              <span>Team access</span>
-              <strong>{employeeCount} employees</strong>
-              <small>Invite employees and keep policy upload admin-only.</small>
-            </Link>
-          </div>
-
-          <div className="admin-ops-grid">
-            <section className="ops-card wide">
-              <div className="admin-section-head">
-                <div>
-                  <span className="eyebrow">Risk overview</span>
-                  <h2>Workspace activity</h2>
-                </div>
-                <BarChart3 size={20} />
-              </div>
-              <div className="admin-report-grid">
-                <div><BarChart3 size={17} /><span>High-risk checks</span><strong>{blockedBeforeSend}</strong><small>checks flagged for review</small></div>
-                <div><ShieldCheck size={17} /><span>Policy versions</span><strong>{policyCount}</strong><small>live records from backend storage</small></div>
-                <div><AlertTriangle size={17} /><span>Open escalations</span><strong>{openAuditCount}</strong><small>need reviewer decision</small></div>
-              </div>
-            </section>
-            <section className="ops-card">
-              <div className="admin-section-head">
-                <div>
-                  <span className="eyebrow">Next action</span>
-                  <h2>Deploy Gmail extension</h2>
-                </div>
-                <MailCheck size={20} />
-              </div>
-              <div className="insight-list">
-                <div><CheckCircle2 size={16} /> Download the extension from Settings</div>
-                <div><KeyRound size={16} /> Create a scan key in Settings</div>
-                <div><UsersRound size={16} /> Connect in Chrome and reload Gmail</div>
-              </div>
-            </section>
-          </div>
+          </section>
         </section>
       </WorkspaceShell>
     );
@@ -340,13 +297,17 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
       <section className="ops-dashboard work-dashboard">
         <div className="workspace-command-bar compact-command-bar">
           <div>
-            <h1>Compliance Workspace</h1>
-            <p>Typed drafts are checked automatically after a pause. Run Analysis to save a report.</p>
+            <h1>{hasRun ? "Analysis results" : "Check a draft"}</h1>
+            <p>{hasRun ? department + " · " + team : "Live checks run as you type. Run Analysis to save a report."}</p>
           </div>
-          <button className="secondary-action-button" onClick={startNextUpload} type="button">
-            <RefreshCw size={15} />
-            Upload next
-          </button>
+          {hasRun && <div className="scan-actions">
+            <button className="secondary-action-button" onClick={startNewScan} disabled={loading} type="button">
+              <RefreshCw size={15} /> New scan
+            </button>
+            <button className="secondary-action-button" disabled={stale || loading} onClick={exportReportPdf} type="button">
+              <Download size={15} /> Export PDF
+            </button>
+          </div>}
         </div>
 
         {notice && <NoticeBox notice={notice} onClose={() => setNotice(null)} />}
@@ -373,6 +334,12 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                 onDragOver={handleDrag}
                 onDrop={dropDocument}
                 role="button"
+                onKeyDown={event => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    fileRef.current?.click();
+                  }
+                }}
                 tabIndex={0}
               >
                 <div className="upload-icon-ring">
@@ -380,14 +347,14 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                 </div>
                 <strong>{selectedFile ? selectedFile.name : "Drop a document here"}</strong>
                 <span>PDF, DOCX, TXT, MD, EML or HTML · up to 5 MB</span>
-                <small>{dragActive ? "Release to attach this file" : selectedFile ? "File ready for analysis" : "Click the box or drag a file onto it"}</small>
+                <small>{dragActive ? "Release to attach this file" : selectedFile ? "File ready for analysis" : "Click to browse"}</small>
               </div>
 
               <div className="workspace-text-entry">
                 <div className="composer-meta">
                   <span>
                     <FileText size={16} />
-                    {redactDocumentName(documentName)}
+                    {selectedFile ? redactDocumentName(documentName) : "Draft"}
                   </span>
                   <span>{draft.trim().split(/\s+/).filter(Boolean).length} words</span>
                 </div>
@@ -396,7 +363,7 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                   className="composer-textarea"
                   onChange={event => { edit(event.target.value); setDocumentName("Typed compliance check"); }}
                   maxLength={80000}
-                  placeholder="Write or paste text here if you do not want to upload a file."
+                  placeholder="Write or paste your draft here…"
                   value={draft}
                 />
               </div>
@@ -418,21 +385,13 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
 
             {hasRun && (
               <section className="analysis-results">
-                <div className="analysis-results-head">
+                <header className="scan-summary" role="status" data-state={stale ? "stale" : report.status}>
+                  {stale ? <RefreshCw size={18} /> : report.status === "ready" ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}
                   <div>
-                    <span className="eyebrow">Analysis result</span>
-                    <p>{report.summary}</p>
-                    <h2>{stale ? "Previous scan" : visibleViolations.length ? `${visibleViolations.length} policy issue${visibleViolations.length === 1 ? "" : "s"} found` : "No risky language found"}</h2>
+                    <h2>{stale ? "Draft changed" : report.status === "blocked" ? "High risk" : report.status === "ready" ? "No issues found" : "Review recommended"}</h2>
+                    <p>{stale ? "Run Analysis again to update these results and export the report." : report.summary}</p>
                   </div>
-                  <button className="secondary-action-button" onClick={startNextUpload} type="button">
-                    <UploadCloud size={15} />
-                    Upload another
-                  </button>
-                  <button className="secondary-action-button" disabled={stale} onClick={exportReportPdf} type="button">
-                    <Download size={15} />
-                    Export PDF
-                  </button>
-                </div>
+                </header>
 
                 {!!report.references?.length && !stale && (
                   <details className="retrieval-panel">
@@ -448,7 +407,7 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                   <div className="result-document-pane">
                     <div className="result-pane-title">
                       <FileText size={16} />
-                      Original document with highlighted risks
+                      Original draft
                     </div>
                     <HighlightedEditor draft={originalText || draft} mode="preview" onSelectViolation={setActiveId} violations={visibleViolations} />
                   </div>
@@ -459,7 +418,6 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                       Editable draft
                     </div>
                     <label className="editor-pane editor-pane--input">
-                      <span>Draft</span>
                       <textarea
                         aria-label="Editable compliance draft"
                         className="document-textarea"
@@ -469,7 +427,7 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                         value={draft}
                       />
                     </label>
-                    {liveStatus}
+                    {stale && liveStatus}
                     <div className="analysis-action-row analysis-action-row--inline">
                       <button className="primary-work-action run-analysis-button" disabled={loading || !canAnalyze} onClick={() => void runAnalysis()} type="button">
                         <ArrowUp size={16} />
@@ -483,14 +441,14 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                       <article className={violation?.id === activeViolation?.id ? "result-finding-card active" : "result-finding-card"} key={violation!.id}>
                         <div className="finding-card-top">
                           <span><AlertTriangle size={14} /> {violation!.severity}</span>
-                          <small>{Math.round(violation!.confidence * 100)}% confidence</small>
+                          <small>{violation!.policyName}</small>
                         </div>
                         <h3>{violation!.policySection}</h3>
                         <div className="violation-policy-line">
                           <strong>{violation!.highlights?.length ? "Flagged wording" : "Violated policy"}</strong>
                           {violation!.highlights?.map(([start,end]) =>
                             <mark key={start}>{violation!.quote.slice(start,end)}</mark>)}
-                          <span>{violation!.violatedPolicy ?? `${violation!.policyName}, ${violation!.policySection}`}</span>
+                          {!violation!.highlights?.length && <span>{violation!.violatedPolicy ?? `${violation!.policyName}, ${violation!.policySection}`}</span>}
                         </div>
                         <p>{violation!.explanation}</p>
                         <details><summary>Evidence</summary><p>{violation!.ruleText}</p></details>
@@ -505,13 +463,13 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                       </article>
                     ))}
                     {!stale && !visibleViolations.length && (
-                      <article className="result-finding-card">
+                      <article className="result-finding-card clear-finding">
                         <div className="finding-card-top">
                           <span><CheckCircle2 size={14} /> {report.status}</span>
-                          <small>Review before sending</small>
+
                         </div>
                         <h3>No active violations</h3>
-                        <p>{report.summary}</p>
+                        <p>Review the draft before sharing.</p>
                       </article>
                     )}
                   </div>

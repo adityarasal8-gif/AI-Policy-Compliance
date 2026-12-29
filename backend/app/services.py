@@ -119,7 +119,7 @@ class ComplianceService:
         self.policy_store = updated
         self.add_audit_event(
             title=f"Policy uploaded: {policy_name}",
-            detail=f"{len(references)} policy chunks indexed for {owner} as version {version}.",
+            detail=f"{len(references)} policy chunk{'' if len(references) == 1 else 's'} indexed for {owner} as version {version}.",
             owner=owner,
             event_type="policy",
             department=department,
@@ -152,7 +152,7 @@ class ComplianceService:
         self.storage.insert_session(session)
         self.add_audit_event(
             title="Document analyzed",
-            detail=f"{report.flaggedSections} issues found, score {report.score}.",
+            detail=f"{report.flaggedSections} issue{'' if report.flaggedSections == 1 else 's'} found, score {report.score}.",
             owner="ComplyLens",
             event_type="scan",
             department=payload.department,
@@ -393,14 +393,14 @@ class ComplianceService:
         if role == "admin":
             metrics = [
                 ReportMetric(label="Checks", value=total_checks, delta="completed scans", tone="success"),
-                ReportMetric(label="High-risk checks", value=blocked_sessions, delta="flagged for review", tone="danger" if blocked_sessions else "success"),
+                ReportMetric(label="High-risk checks", value=blocked_sessions, delta="high or critical findings", tone="danger" if blocked_sessions else "success"),
                 ReportMetric(label="Reviewer workload", value=open_events, delta="open decisions in queue", tone="danger" if open_events else "success"),
-                ReportMetric(label="Active memberships", value=round((active_users / max(invited_users, 1)) * 100), suffix="%", delta="active invited users", tone="success"),
+                ReportMetric(label="Active memberships", value=round((active_users / max(invited_users, 1)) * 100), suffix="%", delta=f"{active_users} of {invited_users} invited users", tone="success"),
             ]
         else:
             metrics = [
                 ReportMetric(label="My checked drafts", value=total_checks, delta="files and messages reviewed", tone="success"),
-                ReportMetric(label="Fixes needed", value=rewrite_candidates, delta="sentences to rewrite before sending", tone="warning"),
+                ReportMetric(label="Fixes needed", value=rewrite_candidates, delta="recent findings", tone="warning"),
                 ReportMetric(label="Ready to send", value=clean_rate, suffix="%", delta="drafts with no risky sections", tone="success"),
                 ReportMetric(label="Writing safety", value=avg_score, suffix="%", delta="average safe-language score", tone="success" if avg_score >= 80 else "warning"),
             ]
@@ -422,7 +422,8 @@ class ComplianceService:
             ReportBar(label=label, value=round((value / max(1, sum(policy_counts.values()))) * 100), tone="warning")
             for label, value in policy_counts.most_common(6)
         ]
-        trend = [trend_counts[key] for key in sorted(trend_counts.keys())[-8:]]
+        trend_dates = sorted(trend_counts)[-8:]
+        trend = [trend_counts[key] for key in trend_dates]
         if not trend:
             trend = [0]
         top_department = max(department_counts.items(), key=lambda item: item[1], default=("No department", 0))
@@ -444,12 +445,21 @@ class ComplianceService:
                 ReportInsight(title="Repeat offender", value=top_team[0], detail=f"{top_team[1]} risk signals by team/document stream. Create a targeted playbook.", tone="warning" if top_team[1] else "neutral"),
                 ReportInsight(title="Active memberships", value=f"{active_users}/{invited_users}", detail="Active employee accounts indicate extension rollout readiness and training coverage.", tone="success"),
             ]
-            action_plan = [
-                ReportAction(label="Department coaching plan", owner="Compliance lead", priority="high" if top_department[1] else "medium", detail="Create approved-language examples for the highest-risk department and assign policy coaching."),
-                ReportAction(label=f"Refresh {top_policy[0]}", owner="Policy owner", priority="high" if top_policy[1] else "medium", detail="Upload the latest policy, compare version changes, then disable stale chunks."),
-                ReportAction(label="Clear reviewer queue", owner="Legal reviewer", priority="critical" if open_events > 5 else "medium", detail="Resolve open audit events and export evidence for critical scans."),
-                ReportAction(label="Deploy extension to remaining users", owner="IT admin", priority="medium", detail="Invite employees and verify extension activation before the next review window."),
-            ]
+            action_plan = []
+            if open_events:
+                action_plan.append(ReportAction(label="Review open events", owner="Reviewer",
+                    priority="critical" if open_events > 5 else "high" if high_risk else "medium",
+                    detail=f"{open_events} open in the audit trail. Check each event and record a decision."))
+            if top_policy[1]:
+                built_in = top_policy[0] == "Built-in check"
+                action_plan.append(ReportAction(
+                    label="Review built-in findings" if built_in else f"Review {top_policy[0]}",
+                    owner="Policy owner", priority="medium",
+                    detail="Check whether your policies cover the flagged wording." if built_in else
+                           "Compare recent findings with the current policy wording."))
+            if invited_users > active_users and not dept:
+                action_plan.append(ReportAction(label="Check pending invitations", owner="Admin",
+                    priority="low", detail=f"{invited_users - active_users} invited accounts are inactive."))
             evidence_exports = [
                 ReportInsight(title="Audit packet", value=f"{len(events)} events", detail="Export audit trail with scans, invites, policy updates, and reviewer decisions.", tone="neutral"),
                 ReportInsight(title="Blocked-message evidence", value=str(blocked_sessions), detail="Attach high-risk blocked scans to legal review packs.", tone="danger" if blocked_sessions else "success"),
@@ -481,6 +491,7 @@ class ComplianceService:
             departmentRisk=department_risk,
             policyViolations=policy_violations,
             trend=trend,
+            trendDates=trend_dates,
             recentSessions=sessions[:8],
             auditEvents=events[:8],
             executiveInsights=executive_insights,

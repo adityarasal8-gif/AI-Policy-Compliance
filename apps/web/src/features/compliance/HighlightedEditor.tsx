@@ -32,7 +32,7 @@ export function HighlightedEditor({
         </label>
       )}
       <div className="editor-pane">
-        <span>{mode === "preview" ? "Original text with highlights" : "Comparison"}</span>
+        {mode !== "preview" && <span>Comparison</span>}
         <div className="highlight-preview">
           {draft.split(/\n\s*\n/).map((paragraph, index) => {
             const paragraphViolations = violations.filter((v) => 

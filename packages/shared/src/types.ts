@@ -155,6 +155,7 @@ export type ReportSummary = {
   departmentRisk: ReportBar[];
   policyViolations: ReportBar[];
   trend: number[];
+  trendDates?: string[];
   recentSessions: SavedSession[];
   auditEvents: AuditEvent[];
   executiveInsights: ReportInsight[];

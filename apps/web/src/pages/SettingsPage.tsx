@@ -177,8 +177,8 @@ export function SettingsPage() {
       <section className="page-panel settings-page">
         <div className="workspace-command-bar compact-command-bar">
           <div>
-            <h1>{role === "admin" ? "Admin & Profile" : "Settings & Profile"}</h1>
-            <p>{role === "admin" ? "Manage people, policies, extension setup, company profile, and simple risk reports." : "Manage your employee profile and review how compliance checks work."}</p>
+            <h1>Settings</h1>
+            <p>Manage your workspace, Gmail connection and preferences.</p>
           </div>
           <div className="workspace-command-status">
             <span><Gauge size={15} /> Threshold {profile?.threshold}</span>

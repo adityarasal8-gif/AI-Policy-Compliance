@@ -31,11 +31,41 @@ def test_conduct_highlights_original_terms_and_preserves_context():
     encoded = finding.quote.encode("utf-16-le")
     assert [encoded[2*a:2*b].decode("utf-16-le") for a, b in finding.highlights] == ["damn", "f\u200bucking"]
     assert finding.rewrite == "📌 Please fix this report and this chart by Friday."
-    assert analyzer.rewrite_text_for_compliance("This is bullshit.") == "This is unacceptable."
+    assert analyzer.rewrite_text_for_compliance("This is bullshit.") == "I have concerns about this."
     assert analyzer.rewrite_text_for_compliance("You are an idiot.") == "I disagree with your approach."
     assert analyzer.rewrite_text_for_compliance("You are a fucking idiot.") == "I disagree with your approach."
     assert analyzer.rewrite_text_for_compliance("Why the fuck is this late?") == "Why is this late?"
     assert analyzer.rewrite_text_for_compliance("I'm pissed off.") == "I'm frustrated."
+
+
+@pytest.mark.parametrize(("draft", "suggestion"), [
+    ("Bullshit!", "Let’s take another look at this!"),
+    ("This is complete bullsh!t.", "I have concerns about this."),
+    ("The proposal is crap.", "The proposal is worth revisiting."),
+    ("This is a shitty idea.", "This is a questionable idea."),
+    ("What the hell happened?", "What happened?"),
+    ("Fuck you!", "Please give me some space!"),
+    ("You stupid idiot.", "I disagree with your approach."),
+    ("You fucked up.", "You made a mistake."),
+    ("Why are you so stupid?", "Could you explain your reasoning?"),
+    ("Finish this by Monday, idiot.", "Finish this by Monday."),
+    ("She is an idiot.", "I disagree with her approach."),
+    ("I don't give a shit about this.", "I would prefer to deprioritize this."),
+    ("I fucked up.", "I made a mistake."),
+    ("Fix this shit by Friday.", "Fix this issue by Friday."),
+    ("Shut up.", "Please let me finish."),
+    ("WTF?", "What happened?"),
+    ("You're such an asshole.", "I disagree with your approach."),
+    ("Please send the f**king slides.", "Please send the slides."),
+    ("This is fucking bullshit.", "I have concerns about this."),
+])
+def test_advisory_suggestions(draft, suggestion):
+    report = analyzer.analyze_text(draft, PolicyStore(), preview=True)
+    assert report.status == "review"
+    finding, = report.violations
+    assert finding.quote == draft
+    assert finding.rewrite == suggestion
+    assert not analyzer.has_foul_language(suggestion)
 
 
 def test_conduct_boundaries_and_other_risks():
@@ -63,6 +93,9 @@ def test_foul_language_api_paths(monkeypatch):
     assert client.post("/analyze", headers=headers, json=body).json()["status"] == "review"
     upload = client.post("/analyze-upload", headers=headers, files={"file": ("draft.txt", b"F**k this.")})
     assert upload.json()["report"]["status"] == "review"
+    summary = client.get("/reports/summary?role=admin", headers=headers).json()
+    assert sum(summary["trend"]) == 2 and len(summary["trendDates"]) == len(summary["trend"])
+    assert "Review built-in findings" in [item["label"] for item in summary["actionPlan"]]
     assert "moron" not in client.get("/sessions", headers=headers).text
 
 

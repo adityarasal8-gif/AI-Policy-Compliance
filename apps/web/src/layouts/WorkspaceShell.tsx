@@ -62,7 +62,7 @@ export function WorkspaceShell({ children, role }: { children: React.ReactNode; 
         </Link>
         <nav aria-label="Workspace navigation" className="workspace-sidebar-nav">
           {workspaceLinks.map((item) => (
-            <NavLink className={({ isActive }) => (isActive ? "active" : "")} key={item.to} to={item.to}>
+            <NavLink end className={({ isActive }) => (isActive ? "active" : "")} key={item.to} to={item.to}>
               <item.icon size={16} />
               {item.label}
             </NavLink>
@@ -89,7 +89,7 @@ export function WorkspaceShell({ children, role }: { children: React.ReactNode; 
         </div>
       </aside>
       <section className="workspace-main">
-        {profile?.temporary && <div className="preview-note">Free preview · Data resets on server restart. Use sample content only. {profile.modelEnabled ? "Manual scans may use Groq." : "Local rules and retrieval only."}</div>}
+        {profile?.temporary && <div className="preview-note"><strong>Free preview</strong> · Use sample content only. Data resets on server restart. {profile.modelEnabled ? "Manual scans may use Groq." : "Local rules and retrieval only."}</div>}
         {children}
       </section>
     </main>
