@@ -128,7 +128,7 @@
   margin: 0;
   color: var(--text);
   font-size: clamp(3rem, 6.35vw, 6.05rem);
-  line-height: 0.9;
+  line-height: 1.02;
   letter-spacing: -0.035em;
   text-wrap: balance;
   animation: hero-title-load 720ms ease-out both;
@@ -136,6 +136,8 @@
 
 .hero-content h1 span {
   display: inline-block;
+  padding-bottom: .15em;
+  margin-bottom: -.15em;
   color: transparent;
   background: linear-gradient(110deg, #0f172a 0%, #4f46e5 44%, #0891b2 72%, #0f172a 100%);
   background-size: 220% 100%;
@@ -205,7 +207,7 @@
 }
 .analysis-panel.policy-card {
   right: 0;
-  top: 210px;
+  top: 182px;
   bottom: auto;
   width: 286px;
   z-index: 3;
@@ -213,7 +215,7 @@
 }
 .analysis-panel.rewrite-card {
   left: 34px;
-  bottom: -36px;
+  bottom: -52px;
   width: 330px;
   z-index: 4;
   animation-delay: -4.4s;
@@ -500,7 +502,6 @@
   background: rgba(255, 255, 255, 0.86);
   box-shadow: var(--shadow);
   transform-style: preserve-3d;
-  animation: card-breathe 8s ease-in-out infinite;
   backface-visibility: hidden;
   contain: paint;
 }

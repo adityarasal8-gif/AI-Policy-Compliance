@@ -12,7 +12,7 @@ const ctx = await chromium.launchPersistentContext("", {
   channel:"chromium", headless:true, args:["--disable-extensions-except="+folder,"--load-extension="+folder]
 });
 const auth = async (method, data) => {
-  const response = await ctx.request.post("https://identitytoolkit.googleapis.com/v1/accounts:"+method+"?key="+apiKey, {data});
+  const response = await ctx.request.post("https://identitytoolkit.googleapis.com/v1/accounts:"+method+"?key="+apiKey, {data, maxRetries: method === "delete" ? 3 : 0});
   if (!response.ok()) throw Error(method+" "+(await response.json()).error.message);
   return response.json();
 };
@@ -39,6 +39,16 @@ try {
       const path = new URL(route.request().url()).pathname;
       return route.fulfill({path:resolve("dist/web",path.startsWith("/assets/")?path.slice(1):"index.html")});
     });
+  }
+  await page.goto(site+"/", {waitUntil:"domcontentloaded"});
+  await page.getByText("Try suggested rewrite").click();
+  await page.getByText("Reset example").click();
+  for (const width of [390,1440]) {
+    await page.setViewportSize({width,height:850});
+    await page.evaluate(() => window.scrollTo({top:0,behavior:"instant"}));
+    await page.waitForTimeout(900);
+    console.log("Viewport and content",width,await page.evaluate(() => document.documentElement.scrollWidth));
+    await page.screenshot({path:"dist/home-"+width+".png"});
   }
   await page.goto(site+"/auth/login",{waitUntil:"domcontentloaded"});
   await page.locator("input[name=email]").fill(email);

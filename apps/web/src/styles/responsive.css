@@ -462,3 +462,9 @@
     font-size: clamp(2.2rem, 4.1vw, 4.1rem);
   }
 }
+
+@media (max-width: 680px) {
+  .hero-visual { display: grid; gap: 12px; height: auto; min-height: 0; }
+  .hero-visual .analysis-panel { position: relative; inset: auto; width: 100%; min-height: 0; animation: none; }
+  .hero-visual .floating-token, .hero-visual .scan-beam { display: none; }
+}
