@@ -8,6 +8,48 @@ from backend.app.policy_store import PolicyStore, chunk_text
 client = TestClient(main.app)
 
 
+@pytest.mark.parametrize("text", [
+    "This is bullshit.", "F**K off!", "You are an idiot.", "What the hell?",
+    "Please do not share this sh!t.", "ＦＵＣＫ", "a$$hole", "f\u200buck you",
+    "Stop being a bitch.", "F-U-C-K", "This is fucking stupid.",
+])
+def test_conduct_blocks_without_policies_even_at_maximum_threshold(text):
+    report = analyzer.analyze_text(text, PolicyStore(), threshold=1, preview=True)
+    assert report.status == "blocked" and report.score < 100
+    assert "Blocked for foul language" in report.summary
+    finding, = report.violations
+    assert finding.quote == text and finding.severity == "high"
+    assert finding.policyName == "Built-in check" and finding.policySection == "Foul language"
+    assert finding.rewrite == analyzer.rewrite_text_for_compliance(text)
+    assert not analyzer.has_foul_language(finding.rewrite)
+
+
+def test_conduct_boundaries_and_other_risks():
+    store = PolicyStore()
+    store.add_policy_text("Use professional language.", "Conduct")
+    safe = "Hello Dick, please assess the class assignment and pass it to the assistant in Scunthorpe."
+    assert analyzer.analyze_text(safe, store).status == "ready"
+    report = analyzer.analyze_text("Damn, my password is synthetic. We guarantee delivery.", store)
+    assert report.status == "blocked"
+    assert {v.severity for v in report.violations} == {"critical", "high", "medium"}
+    assert report.cleanSections == 0
+
+
+def test_foul_language_api_paths(monkeypatch):
+    import time
+    monkeypatch.setattr(main, "verify_token", lambda uid: {"uid": uid, "exp": time.time()+3600})
+    headers = {"Authorization": "Bearer tester"}
+    token = client.post("/extension/connect", headers=headers).json()["token"]
+    body = {"text": "You are a moron."}
+    live = client.post("/analyze", headers={"Authorization": "Bearer "+token}, json=dict(body, preview=True))
+    assert live.json()["status"] == "blocked"
+    assert not client.get("/sessions", headers=headers).json()
+    assert client.post("/analyze", headers=headers, json=body).json()["status"] == "blocked"
+    upload = client.post("/analyze-upload", headers=headers, files={"file": ("draft.txt", b"F**k this.")})
+    assert upload.json()["report"]["status"] == "blocked"
+    assert "moron" not in client.get("/sessions", headers=headers).text
+
+
 @pytest.fixture(autouse=True)
 def isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("ENABLE_LLM_ANALYSIS", "false")

@@ -56,6 +56,11 @@ try {
   await page.locator("button.auth-submit").click();
   await page.getByRole("heading",{name:"Admin Dashboard"}).waitFor();
   await page.getByRole("link",{name:"Scan",exact:true}).click();
+  await page.locator(".composer-textarea").fill("This is bullshit.");
+  await page.locator(".live-check").filter({hasText:"Blocked for foul language"}).first().waitFor();
+  const blocked = await ctx.request.post(api+"/analyze", {headers, data:{text:"You are an idiot.", preview:true}});
+  assert.equal((await blocked.json()).status, "blocked");
+  console.log("Foul language blocked in the live preview and API");
   await page.locator(".composer-textarea").fill("We guarantee delivery.");
   await page.locator(".live-check").filter({hasText:"1 findings"}).first().waitFor();
   await page.getByRole("button",{name:"Run Analysis",exact:true}).click();
@@ -101,6 +106,8 @@ try {
   assert.ok((await gmail.locator("#composeSubject").inputValue()).includes("approved terms"));
   await gmail.locator("#composeBody").fill("My password is synthetic.");
   await gmail.locator("#complylens-tooltip").filter({hasText:"Policy 3.1"}).waitFor();
+  await gmail.locator("#composeBody").fill("F**k off!");
+  await gmail.locator("#complylens-tooltip").filter({hasText:"Blocked for foul language"}).waitFor();
   console.log("Gmail simulator with unpacked MV3 extension and deployed API passed");
   await page.getByRole("button",{name:"Revoke scan key"}).click();
   await page.getByText("Scan key revoked.").waitFor();

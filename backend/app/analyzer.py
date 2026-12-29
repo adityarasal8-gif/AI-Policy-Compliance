@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 import uuid
 
 import httpx
@@ -34,6 +35,27 @@ RULES = [
 ]
 RULES = [(severity, re.compile(regex, re.I), title, why, rewrite) for severity, regex, title, why, rewrite in RULES]
 SECRET_REWRITE = "Please use an approved secure channel for sensitive information."
+
+# Match whole words, including common masked spellings. Normalize only for detection
+# so the original quote still matches the user's draft during a rewrite.
+FOUL_LANGUAGE = re.compile(
+    r"(?<!\w)(?:"
+    r"(?:mother[ -]?)?f+(?:[u*]+[c*]k+|\*{3}|[ ._-]u[ ._-]c[ ._-]k)(?:s|ed|ing|in|ers?|face|head|wit)?|wtf|stfu"
+    r"|(?:bull|horse|dip)?sh+[i1!*]+t(?:s|ty|ting|heads?|show)?"
+    r"|b[i1!*]+tch(?:es|y|ing)?|bastards?|c[u*]nts?|cocksuckers?|dickheads?|pricks?"
+    r"|(?:dumb|jack|smart)?a[s$*]{2}(?:es|holes?)?|arseholes?|douchebags?"
+    r"|idiots?|morons?|stupid|jerks?|crap(?:py)?|damn(?:ed|it)?|piss(?:ed|ing)?\s+off"
+    r"|shut\s+(?:the\s+hell\s+)?up|(?:go\s+to|what\s+the)\s+hell|screw\s+you"
+    r")(?!\w)", re.I)
+CONDUCT = PolicyReference(
+    id="unmatched", policy="Built-in check", section="Foul language",
+    owner="ComplyLens", text="Keep workplace communication respectful. Avoid profanity and personal insults.")
+CONDUCT_REWRITE = "Let’s discuss the issue and agree on a constructive next step."
+
+
+def has_foul_language(text: str) -> bool:
+    normalized = unicodedata.normalize("NFKC", text)
+    return bool(FOUL_LANGUAGE.search(re.sub(r"[\u200b-\u200d\ufeff]", "", normalized)))
 
 
 class Finding(BaseModel):
@@ -69,6 +91,8 @@ def model_findings(text, refs):
 def rewrite_text_for_compliance(text: str, policy_context: str | None = None) -> str:
     if SECRET.search(text):
         return SECRET_REWRITE
+    if has_foul_language(text):
+        return CONDUCT_REWRITE
     for _, pattern, _, _, rewrite in RULES:
         if pattern.search(text):
             return rewrite
@@ -81,6 +105,7 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
     violations = []
     refs = {r.id: r for r in store.retrieve(text, 6, department)}
     flagged = set()
+    reported = set()
     limited = False
 
     def add(quote, ref, severity, confidence, why, rewrite):
@@ -88,8 +113,10 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
         if len(violations) >= 100:
             limited = True
             return
-        if quote in flagged:
+        key = (quote, ref.id, ref.section)
+        if key in reported:
             return
+        reported.add(key)
         flagged.add(quote)
         if ref.id != "unmatched":
             refs[ref.id] = ref
@@ -98,6 +125,15 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
             policyName=ref.policy, policySection=ref.section, ruleText=ref.text, citation=ref,
             violatedPolicy=f"{ref.policy} v{ref.version} · {ref.section}" if ref.id != "unmatched" else ref.section,
             explanation=why, rewrite=rewrite))
+
+    # Check first so thresholding, negated instructions and the display cap cannot
+    # turn a draft containing profanity into an allowed result.
+    for sentence in sentences:
+        if has_foul_language(sentence):
+            add(sentence, CONDUCT, "high", 1.0,
+                "Blocked for foul language. Remove profanity or personal insults before sharing.",
+                CONDUCT_REWRITE)
+    conduct_block = bool(violations)
 
     # Index explicit prohibitions separately. Shared subject matter alone is not evidence.
     has_policies = False
@@ -157,7 +193,7 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
                 mode = "Local and model screening"
                 for item in findings:
                     if (item.reference_id not in allowed or not item.quote.strip() or item.quote not in text
-                            or not item.rewrite.strip() or SECRET.search(item.rewrite)):
+                            or not item.rewrite.strip() or SECRET.search(item.rewrite) or has_foul_language(item.rewrite)):
                         mode = "Model output partially rejected, review required"
                         continue
                     if threshold <= 0.85 and not any(item.quote in q for q in flagged):
@@ -171,10 +207,12 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
     incomplete = limited or not has_policies or "only (" in mode or "rejected" in mode
     status = "blocked" if high else "review" if count or incomplete else "ready"
     summary = f"{mode} · {count} findings · {len(refs)} candidate clauses. Review before sharing."
+    if conduct_block:
+        summary = "Blocked for foul language. " + summary
     if limited:
         summary += " Showing the first 100 findings. Split the document and check again."
     if not has_policies:
         summary += " No policies enabled for this department."
     return ComplianceReport(id=uuid.uuid4().hex, score=max(0, 100 - count * 22 - high * 8),
-                            cleanSections=max(0, len(sentences) - count), flaggedSections=count, status=status,
+                            cleanSections=max(0, len(sentences) - len(flagged)), flaggedSections=count, status=status,
                             summary=summary, source="backend", violations=violations, references=list(refs.values()))
