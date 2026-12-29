@@ -36,6 +36,7 @@ from .models import (
 from .analyzer import rewrite_text_for_compliance
 from .parser import extract_text_from_bytes
 from .services import ComplianceService
+from .embeddings import encoder
 
 logger = logging.getLogger("complylens")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -120,7 +121,7 @@ def get_current_user(request: Request, cred: HTTPAuthorizationCredentials = Depe
             recent[workspace] = service
             if len(recent) > 6:
                 recent.pop(next(iter(recent)))
-    role, employee_id, department = "admin", uid, "General"
+    role, employee_id, department = "admin", "owner-" + personal, "General"
     if workspace != personal:
         if not claims.get("email_verified"):
             raise HTTPException(403, "Verify your email before joining a company.")
@@ -226,7 +227,8 @@ async def generic_exception_handler(request: Request, exc: Exception) -> JSONRes
 
 @app.get("/health", response_model=HealthResponse)
 def health():
-    return HealthResponse(ok=True, service="complylens-api", policy_chunks=0)
+    return HealthResponse(ok=True, service="complylens-api", policy_chunks=0,
+                          retrieval="minilm+tfidf" if encoder() else "tfidf")
 
 
 @app.exception_handler(ValueError)
@@ -253,6 +255,8 @@ def upload_policy(
     service: ComplianceService = Depends(get_service),
 ) -> dict[str, Any]:
     raw_bytes, text = parse_upload(file, 250_000)
+    if len(department) > 60 or len(owner) > 60:
+        raise HTTPException(400, "Invalid department or owner.")
     policy_name = policy_name.strip()
     if not policy_name or "/" in policy_name or max(map(len, [policy_name, section, owner, department])) > 140:
         raise HTTPException(400, "Check policy name and metadata lengths.")

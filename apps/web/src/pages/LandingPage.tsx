@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   ArrowRight,
@@ -20,6 +20,7 @@ import { homepageFeatures, workflowSteps } from "../data/productData";
 import { TopNav } from "../layouts/TopNav";
 
 export function LandingPage() {
+  const [rewritten,setRewritten] = useState(false);
   const frameRef = useRef<number>();
   const easeOut = [0.22, 1, 0.36, 1] as const;
   const sectionReveal = {
@@ -69,16 +70,16 @@ export function LandingPage() {
           </p>
           <div className="hero-proof-strip" aria-label="Platform highlights">
             <span><LockKeyhole size={15} /> Policy grounded</span>
-            <span><Zap size={15} /> 0.9s scan</span>
-            <span><Fingerprint size={15} /> Audit ready</span>
+            <span><Zap size={15} /> Live checks</span>
+            <span><Fingerprint size={15} /> Scan history</span>
           </div>
           <div className="hero-actions">
-            <Link className="primary-action" to="/dashboard">
+            <Link className="primary-action" to="/scan">
               Start Scanning <ArrowRight size={16} />
             </Link>
-            <Link className="secondary-action" to="/extension">
-              Watch Preview <MailCheck size={16} />
-            </Link>
+            <a className="secondary-action" href="#preview">
+              Try preview <MailCheck size={16} />
+            </a>
           </div>
         </motion.div>
 
@@ -88,7 +89,7 @@ export function LandingPage() {
           <div className="analysis-panel elevated">
             <div className="panel-kicker">
               <span className="scan-dot" />
-              Live AI review
+              Example review
             </div>
             <h2>Vendor email draft</h2>
             <div className="document-lines">
@@ -106,7 +107,7 @@ export function LandingPage() {
           </div>
           <div className="analysis-panel rewrite-card">
             <Wand2 size={18} />
-            <strong>Safe rewrite</strong>
+            <strong>Suggested rewrite</strong>
             <p>Use the approved secure transfer link after access is authorized.</p>
           </div>
           <div className="scan-beam" />
@@ -144,7 +145,7 @@ export function LandingPage() {
       <section className="home-section feature-stage" id="features">
         <motion.div className="section-heading" {...sectionReveal}>
           <span className="section-icon"><ShieldCheck size={18} /> Governance controls</span>
-          <h2>Built for operational AI governance, not another inbox plugin.</h2>
+          <h2>Review policy risks across teams.</h2>
           <p>Fewer alerts, stronger context, and a calmer interface for reviewing high-stakes communication.</p>
         </motion.div>
         <div className="feature-rail">
@@ -173,7 +174,7 @@ export function LandingPage() {
           <span className="section-icon"><MailCheck size={18} /> Gmail extension</span>
           <h2>Gmail checks that feel native to the way teams already work.</h2>
           <p>
-            The extension scans compose text, cites the matched policy, and inserts a compliant rewrite without moving
+            The extension scans compose text, cites the matched policy, and suggests a rewrite without moving
             users into a separate review tool.
           </p>
           <div className="preview-signal-list">
@@ -189,13 +190,13 @@ export function LandingPage() {
         </motion.div>
         <motion.div className="gmail-mock" initial={{ opacity: 0, scale: 0.96, y: 24 }} transition={{ duration: 0.5, ease: easeOut }} viewport={{ once: true, amount: 0.22 }} whileInView={{ opacity: 1, scale: 1, y: 0 }}>
           <div className="gmail-topbar">New message <span>ComplyLens active</span></div>
-          <p>We can guarantee delivery by June 14 and offer a full refund if the launch slips.</p>
-          <div className="gmail-warning">Legal commitment detected · 88% confidence</div>
+          <p>{rewritten ? "We are targeting June 14, subject to confirmation and the approved terms." : "We can guarantee delivery by June 14 and offer a full refund if the launch slips."}</p>
+          <div className="gmail-warning">{rewritten ? "Suggestion applied · Review before sending" : "Potential unapproved commitment"}</div>
           <div className="gmail-policy-card">
             <ShieldCheck size={16} />
             <span>Commercial Communications Policy matched</span>
           </div>
-          <button type="button">Apply compliant rewrite</button>
+          <button type="button" onClick={() => setRewritten(!rewritten)}>{rewritten ? "Reset example" : "Try suggested rewrite"}</button>
         </motion.div>
       </section>
 
@@ -210,7 +211,7 @@ export function LandingPage() {
             <span><ShieldCheck size={17} /></span>
             <span><Wand2 size={17} /></span>
           </div>
-          <Link className="primary-action" to="/dashboard">
+          <Link className="primary-action" to="/scan">
             Open ComplyLens <CheckCircle2 size={16} />
           </Link>
         </motion.div>

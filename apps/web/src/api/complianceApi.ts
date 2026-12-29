@@ -11,7 +11,25 @@ import {
 } from "@complylens/shared";
 import { firebaseServices } from "../auth/firebase";
 
-const API_BASE_URL = "http://localhost:8000";
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? "https://complylens-ai-api.onrender.com" : "http://127.0.0.1:8000");
+
+export type Membership = {
+  role: "admin" | "employee";
+  workspaceName: string;
+  workspaceId: string;
+  department: string;
+  threshold: number;
+  policyChunks: number;
+  modelEnabled: boolean;
+  temporary: boolean;
+};
+
+export const membership = () => requestJson<Membership>("/me");
+export async function connectGmail() {
+  await firebaseServices?.auth.currentUser?.getIdToken(true);
+  return requestJson<{token:string; expiresIn:number}>("/extension/connect", { method:"POST", body:"{}" });
+}
+export const disconnectGmail = () => requestJson("/extension/connect", {method:"DELETE"});
 
 async function getAuthHeaders(headers?: HeadersInit) {
   const nextHeaders = new Headers(headers);
@@ -20,6 +38,9 @@ async function getAuthHeaders(headers?: HeadersInit) {
   }
   const token = await firebaseServices?.auth.currentUser?.getIdToken();
 
+  const uid = firebaseServices?.auth.currentUser?.uid;
+  const workspace = uid && sessionStorage.getItem("workspace-" + uid);
+  if (workspace) nextHeaders.set("X-Workspace-Id", workspace);
   if (token) {
     nextHeaders.set("Authorization", `Bearer ${token}`);
   }
@@ -29,12 +50,15 @@ async function getAuthHeaders(headers?: HeadersInit) {
 
 async function requestJson<T>(path: string, init: RequestInit = {}) {
   const response = await fetch(`${API_BASE_URL}${path}`, {
+    signal: AbortSignal.timeout(95000),
+    redirect: "error",
     ...init,
     headers: await getAuthHeaders(init.headers)
   });
 
   if (!response.ok) {
-    throw new Error(await response.text());
+    const body = await response.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : "Service unavailable. Please retry.");
   }
 
   return (await response.json()) as T;
@@ -42,6 +66,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}) {
 
 export async function analyzeDocument(input: {
   text: string;
+  preview?: boolean;
   documentName: string;
   threshold: number;
   department?: string;
@@ -79,9 +104,10 @@ export async function analyzeUploadedDocument(file: File, threshold: number, dep
   return requestJson<{ text: string; report: ComplianceReport }>("/analyze-upload", { method: "POST", body });
 }
 
-export async function uploadPolicyDocument(file: File) {
+export async function uploadPolicyDocument(file: File, department = "All") {
   const body = new FormData();
   body.append("file", file);
+  body.append("department", department);
   body.append("policy_name", file.name.replace(/\.(pdf|doc|docx|eml|html|htm|md|rtf|txt)$/i, ""));
   return requestJson<{ uploaded: boolean; chunks: number }>("/upload-policy", { method: "POST", body });
 }

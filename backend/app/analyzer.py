@@ -17,7 +17,7 @@ SECRET = re.compile(
     r"\b(?:passwords?|passcodes?|api[-_ ]?keys?|secrets?|access tokens?|credentials?|mfa codes?|"
     r"ssn|social security|credit card|card number|aadhaar|passport number|pan number)\b"
     r"|\b\d{3}-\d{2}-\d{4}\b|(?<!\d)(?:\d[ -]?){13,19}(?!\d)|\b(?:gsk_|sk-)[\w-]{16,}", re.I)
-PROHIBITION = re.compile(r"\b(?:never|do not|don't|must not|cannot|won't|will not|should not|avoid)\s+(?:share|disclose|send|provide|promise|guarantee|publish|email|forward)\b", re.I)
+PROHIBITION = re.compile(r"^(?:(?:we|i|employees|please|you)\s+)?(?:never|do not|don't|must not|cannot|won't|will not|should not|avoid)\s+(?:share|disclose|send|provide|promise|guarantee|publish|email|forward)\b", re.I)
 RULES = [
     ("high", r"\b(?:send|share|export|email|forward|attach|publish|disclose)\w*\b.{0,120}\b(?:customer|client|account ids?|personal data|contact details|source code|internal reports?)\b|\b(?:customer|client|account ids?)\b.{0,100}\b(?:external|vendor|whatsapp|personal email|public)\b",
      "Customer data disclosure", "Check recipient authorization and use an approved encrypted transfer.",
@@ -100,10 +100,12 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
             explanation=why, rewrite=rewrite))
 
     # Index explicit prohibitions separately. Shared subject matter alone is not evidence.
+    has_policies = False
     prohibitions = {}
     for ref in store.active:
         if department and ref.department not in ("All", department):
             continue
+        has_policies = True
         for match in re.finditer(r"\b(?:must not|shall not|never|do not)\s+(\w+)\s+([^.!?\n]{3,220})", ref.text, re.I):
             objects = set(tokenize(match[2])) - {"without", "approval", "approved", "authorization"}
             prohibitions.setdefault(match[1].lower(), []).append((objects, ref))
@@ -113,7 +115,7 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
             limited = True
             break
         secret = SECRET.search(sentence)
-        if PROHIBITION.search(sentence) and not re.search(r"\d|[:=]|\b(?:but|however|instead|except)\b", sentence, re.I):
+        if PROHIBITION.match(sentence) and not re.search(r"\d|[:=]|\b(?:but|however|instead|except)\b", sentence, re.I):
             continue
         if secret:
             rule = ("critical", SECRET, "Sensitive information", "Check for credentials or private identifiers before sharing.", SECRET_REWRITE)
@@ -145,7 +147,7 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
         if confidence >= threshold:
             add(sentence, ref, severity, confidence, why, rewrite)
 
-    mode = "Local screening"
+    mode = "MiniLM and rules" if store.dense is not None else "Lexical retrieval and rules"
     if not preview and os.getenv("ENABLE_LLM_ANALYSIS", "").lower() == "true":
         mode = "Local screening only (model skipped)"
         if refs and len(text) <= 12000 and not SECRET.search(text) and os.getenv("GROQ_API_KEY"):
@@ -166,13 +168,13 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
 
     count = len(violations)
     high = sum(v.severity in ("high", "critical") for v in violations)
-    incomplete = limited or not store.chunk_count or "only (" in mode or "rejected" in mode
+    incomplete = limited or not has_policies or "only (" in mode or "rejected" in mode
     status = "blocked" if high else "review" if count or incomplete else "ready"
     summary = f"{mode} · {count} findings · {len(refs)} candidate clauses. Review before sharing."
     if limited:
         summary += " Showing the first 100 findings. Split the document and check again."
-    if not store.chunk_count:
-        summary += " No policies enabled."
+    if not has_policies:
+        summary += " No policies enabled for this department."
     return ComplianceReport(id=uuid.uuid4().hex, score=max(0, 100 - count * 22 - high * 8),
                             cleanSections=max(0, len(sentences) - count), flaggedSections=count, status=status,
                             summary=summary, source="backend", violations=violations, references=list(refs.values()))

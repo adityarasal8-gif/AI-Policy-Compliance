@@ -14,16 +14,17 @@ const departments = ["All", "Legal", "Sales", "HR", "Security", "Finance"];
 export function ActivityPage() {
   const { profile } = useAuth();
   const role = profile?.role ?? "employee";
+  const [error, setError] = useState("");
   const [filter, setFilter] = useState<"all" | "open" | "reviewed">("all");
   const [department, setDepartment] = useState("All");
 
-  const { data: auditEventsData, mutate: mutateAuditEvents, isLoading: loadingAudits } = useSWR(
+  const { error: auditError, data: auditEventsData, mutate: mutateAuditEvents, isLoading: loadingAudits } = useSWR(
     role === "admin" ? ["auditEvents", department] : null,
     () => listAuditEvents(department),
     { fallbackData: [] }
   );
 
-  const { data: savedSessionsData, isLoading: loadingSessions } = useSWR(
+  const { error: sessionError, data: savedSessionsData, isLoading: loadingSessions } = useSWR(
     role === "employee" ? ["savedSessions", department] : null,
     () => listSavedSessions(department),
     { fallbackData: [] }
@@ -44,14 +45,15 @@ export function ActivityPage() {
       const updated = await markAuditEventReviewed(id);
       await mutateAuditEvents((events) => events?.map((event) => event.id === id ? updated : event), { revalidate: false });
     } catch {
-      // Intentionally swallow error or show notice (removed offline fallback)
+      setError("Review could not be saved. Retry.");
     }
   }
 
   function exportAudit() {
     const csv = [
       "title,detail,owner,status,time",
-      ...visibleAuditEvents.map((event) => `"${maskSensitiveText(event.title)}","${maskSensitiveText(event.detail)}","${maskSensitiveText(event.owner)}","${event.status}","${event.time}"`)
+      ...visibleAuditEvents.map(event => [event.title, event.detail, event.owner, event.status, event.time]
+        .map(value => '"' + maskSensitiveText(value).replace(/^\s*[=+@-]/, m => "'" + m).replace(/"/g, '""') + '"').join(","))
     ].join("\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
     const anchor = document.createElement("a");
@@ -71,10 +73,11 @@ export function ActivityPage() {
           </div>
           <div className="workspace-command-status">
             <span><GitBranch size={15} /> {role === "admin" ? `${visibleAuditEvents.length} events shown` : `${savedSessions.length} saved checks`}</span>
-            <span><MailCheck size={15} /> Gmail ready</span>
+            <span><MailCheck size={15} /> Saved activity</span>
           </div>
         </div>
 
+        {(error || auditError || sessionError) && <p role="alert">{error || "Could not load activity."}</p>}
         {role === "employee" ? (
           <div className="intelligence-grid intelligence-grid--balanced">
             <section className="ops-card wide">

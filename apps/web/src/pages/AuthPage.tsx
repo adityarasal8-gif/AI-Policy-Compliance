@@ -22,7 +22,6 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
   const formRef = useRef<HTMLFormElement>(null);
   const { profile, signIn, signUp, signInWithGoogle, error: authError } = useAuth();
   const [error, setError] = useState("");
-  const [role, setRole] = useState<"admin" | "employee">("employee");
   const [submitting, setSubmitting] = useState(false);
   const isSignup = mode === "signup";
 
@@ -44,15 +43,8 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email") ?? "");
     const password = String(form.get("password") ?? "");
-    const company = String(form.get("company") ?? "");
-
     if (!email.includes("@") || password.length < 6) {
       setError("Use a work email and a password with at least 6 characters.");
-      return;
-    }
-
-    if (isSignup && !company.trim()) {
-      setError("Add a company name before creating a workspace.");
       return;
     }
 
@@ -61,12 +53,11 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
 
     try {
       if (isSignup) {
-        await signUp({ email, password, role, workspaceName: company });
+        await signUp({ email, password });
       } else {
         await signIn({ email, password });
       }
 
-      navigate("/dashboard", { replace: true });
     } catch (authError) {
       setError(authError instanceof Error ? authError.message : "Authentication failed.");
     } finally {
@@ -75,19 +66,11 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
   }
 
   async function handleGoogleAuth() {
-    const company = formRef.current ? String(new FormData(formRef.current).get("company") ?? "") : "";
-
-    if (isSignup && !company.trim()) {
-      setError("Add a company name before creating a workspace with Google.");
-      return;
-    }
-
     setSubmitting(true);
     setError("");
 
     try {
-      await signInWithGoogle({ mode: isSignup ? "signup" : "login", role, workspaceName: company });
-      navigate("/dashboard", { replace: true });
+      await signInWithGoogle();
     } catch (authError) {
       setError(authError instanceof Error ? authError.message : "Google authentication failed.");
     } finally {
@@ -109,28 +92,10 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
             <div className="auth-icon">{isSignup ? <KeyRound size={20} /> : <LockKeyhole size={20} />}</div>
             <div>
               <h2>{isSignup ? "Create workspace" : "Welcome back"}</h2>
-              <p>{isSignup ? "Choose the right access type." : "Continue with your assigned role."}</p>
+              <p>{isSignup ? "Your private workspace starts with sample policies." : "Join an invited workspace from Settings."}</p>
             </div>
           </div>
           <form ref={formRef} className="auth-form" onSubmit={submit}>
-            {isSignup && (
-              <div className="auth-role-grid" role="group" aria-label="Choose account type">
-                <button className={role === "employee" ? "active" : ""} onClick={() => setRole("employee")} type="button">
-                  <strong>Employee</strong>
-                  <span>Upload files, run checks, and view history.</span>
-                </button>
-                <button className={role === "admin" ? "active" : ""} onClick={() => setRole("admin")} type="button">
-                  <strong>Admin</strong>
-                  <span>Manage policies, users, audit, and simple reports.</span>
-                </button>
-              </div>
-            )}
-            {isSignup && (
-              <label>
-                Company name
-                <input name="company" placeholder="Acme Compliance" />
-              </label>
-            )}
             <label>
               Work email
               <input name="email" placeholder="you@company.com" type="email" />
@@ -159,7 +124,7 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
               <span />
             </div>
             <button className="auth-submit" disabled={submitting} type="submit">
-              {submitting ? "Working..." : isSignup ? (role === "admin" ? "Create admin workspace" : "Create employee account") : "Login to workspace"}
+              {submitting ? "Working..." : isSignup ? "Create workspace" : "Login to workspace"}
               <ArrowRight size={16} />
             </button>
           </form>

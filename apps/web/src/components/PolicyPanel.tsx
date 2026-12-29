@@ -1,7 +1,7 @@
 import { FileLock2, ShieldCheck } from "lucide-react";
-import { samplePolicies } from "@complylens/shared";
+import type { PolicyReference } from "@complylens/shared";
 
-export function PolicyPanel() {
+export function PolicyPanel({ policies }: { policies: PolicyReference[] }) {
   return (
     <aside className="policy-panel">
       <div className="panel-heading">
@@ -16,12 +16,12 @@ export function PolicyPanel() {
         <FileLock2 size={22} />
         <div>
           <strong>Upload policy docs</strong>
-          <span>PDF, DOCX, XLSX ingestion will connect in backend step.</span>
+          <span>Use the Policies tab to manage documents.</span>
         </div>
       </div>
 
       <div className="policy-list">
-        {samplePolicies.map((policy) => (
+        {policies.map((policy) => (
           <article className="policy-row" key={policy.id}>
             <span>{policy.owner}</span>
             <div>

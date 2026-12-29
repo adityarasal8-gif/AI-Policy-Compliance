@@ -1,49 +1,15 @@
-# ComplyLens Backend
+# ComplyLens API
 
-This directory contains the FastAPI backend used by the ComplyLens web app and Chrome extension.
+Launch from the repository root using the [setup instructions](../README.md). The API verifies signed Firebase ID tokens against the configured audience and issuer. A workspace code selects a database, while the authenticated owner or a verified, invited email grants access. One Uvicorn process owns the in-memory indexes, rate limiter and short-lived extension keys. Scaling beyond one process requires shared state.
 
-## What it provides
+Workspace databases and original policy files live under COMPLYLENS_DATA (default backend/data/workspaces). Existing unscoped legacy files remain untouched and are never assigned to a new account automatically. Re-upload reviewed policies to the appropriate workspace. Use protected storage for this directory. Draft scans retain scores, finding metadata, policy identifiers, department, team and timestamps. Raw drafts, filenames, model explanations and rewrites are excluded from saved reports. Preview scans skip history.
 
-- `GET /health` for readiness checks.
-- `POST /analyze` and `POST /analyze-upload` for compliance analysis.
-- `POST /rewrite` for safe rewrite suggestions.
-- `GET /policies`, `POST /upload-policy` for policy management.
-- `GET /sessions`, `GET /audit-events`, and related admin endpoints for activity tracking.
+## Retrieval and generation
 
-## Setup
+PDF, DOCX, EML, HTML, Markdown and UTF-8 text uploads have a 5 MB file limit. Extracted draft text is capped at 80,000 characters and policy text at 250,000. Image-only PDFs require OCR elsewhere. Explicit numbered clauses are split before paragraph-aware chunking with a 700-character target and up to 90 characters of overlap.
 
-Create a virtual environment and install dependencies:
+The retrieval index combines sparse TF-IDF vectors with normalized 384-dimensional [MiniLM embeddings](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) when available. The compact ONNX model runs on CPU. On Render or when EMBEDDING_MODEL_DIR is set, the first load downloads pinned, checksum-verified weights and tokenizer files if absent. No user data is sent for embeddings. To run the neural test locally, set EMBEDDING_MODEL_DIR to an empty writable model cache outside source control before running pytest. GET /health reports the active retrieval mode. GET /me reports the active workspace clause count. Lexical retrieval remains available if model initialization fails.
 
-```bash
-python -m venv .venv
-source .venv/bin/activate  # or .venv\Scripts\activate on Windows
-pip install -r requirements.txt
-```
+Rules detect common risks and simple explicit prohibitions. Similarity is supporting context only. Confidence scores are heuristic. The threshold is controlled by workspace settings. Built-in checks can fire even without a matching policy.
 
-Optional LLM configuration:
-
-```env
-GROQ_API_KEY=your_groq_api_key_here
-```
-
-## Run
-
-From the repository root:
-
-```bash
-python -m uvicorn backend.app.main:app --reload --port 8000
-```
-
-From inside `backend/`:
-
-```bash
-python -m uvicorn app.main:app --reload --port 8000
-```
-
-If you want to keep the `backend.app.main:app` import path, run the command from the repository root or add `--app-dir ..` while staying in `backend/`.
-
-## Notes
-
-- The backend is designed to work without an external LLM key.
-- Deterministic local retrieval and rule-based analysis are the default behavior.
-- The root [README](../README.md) contains the consolidated project summary and auth setup notes.
+External generation defaults off. An operator can enable ENABLE_LLM_ANALYSIS=true with a server-side GROQ_API_KEY and GROQ_MODEL_NAME only after approving data transfer and costs. Eligible manual checks send draft text and up to 12 retrieved clauses to Groq. Previews, drafts above 12,000 characters and detected secrets skip this call. Detection is incomplete and cannot guarantee that sensitive text is filtered. Model responses require exact draft quotes and a supplied reference ID. Failure or malformed output preserves rule findings and marks the check for review. Automated tests simulate provider requests with synthetic text.

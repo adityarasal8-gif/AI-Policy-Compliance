@@ -3,7 +3,7 @@ import useSWR from "swr";
 import { ArrowRight, BadgeCheck, Database, FileSearch, GitBranch, Layers3, ShieldCheck, Sparkles, Upload } from "lucide-react";
 import { type PolicyReference } from "@complylens/shared";
 import { useAuth } from "../auth/useAuth";
-import { deletePolicyDocument, getPolicyFileUrl, listPolicyVersions, togglePolicyReference, uploadPolicyDocument } from "../api/complianceApi";
+import { deletePolicyDocument, viewPolicyFile, comparePolicyVersions, listPolicyVersions, togglePolicyReference, uploadPolicyDocument } from "../api/complianceApi";
 import { NoticeBox } from "../components/common/NoticeBox";
 import { WorkspaceShell } from "../layouts/WorkspaceShell";
 import type { Notice } from "../types";
@@ -13,7 +13,7 @@ export function PoliciesPage() {
   const role = profile?.role ?? "employee";
   const [notice, setNotice] = useState<Notice>(null);
   const [uploading, setUploading] = useState(false);
-  const { data: policyVersionsData, mutate: mutatePolicyVersions } = useSWR(
+  const { error, data: policyVersionsData, mutate: mutatePolicyVersions } = useSWR(
     role === "admin" ? "policyVersions" : null,
     () => listPolicyVersions(),
     { fallbackData: [] }
@@ -31,16 +31,19 @@ export function PoliciesPage() {
     });
   }, [policySearch, policyVersions]);
 
-  async function openPolicy(policy: string) {
+  const [preview, setPreview] = useState("");
+  const [department, setDepartment] = useState("All");
+  async function openPolicy(policy: string, compare = false) {
     try {
-      const fileUrl = getPolicyFileUrl(policy);
-      const opened = window.open(fileUrl, "_blank", "noopener,noreferrer");
-      if (!opened) {
-        setNotice({ kind: "error", text: "The policy file could not be opened. Please allow popups for this site." });
+      if (compare) {
+        const result = await comparePolicyVersions(policy);
+        setPreview([policy, "New terms · " + result.addedTerms.join(", "), "Removed terms · " + result.removedTerms.join(", "),
+          "Current version", result.latestText, "Previous version", result.previousText || "No previous version"].join("\n\n"));
+      } else {
+        const result = await viewPolicyFile(policy);
+        setPreview(policy + "\n\n" + result.text);
       }
-    } catch {
-      setNotice({ kind: "error", text: "Could not open the policy file right now." });
-    }
+    } catch { setNotice({kind:"error", text:"Policy unavailable. Refresh and try again."}); }
   }
 
   async function uploadPolicy(event: ChangeEvent<HTMLInputElement>) {
@@ -49,16 +52,17 @@ export function PoliciesPage() {
     setUploading(true);
     setNotice(null);
     try {
-      await uploadPolicyDocument(file);
+      await uploadPolicyDocument(file, department);
       await mutatePolicyVersions();
       // Show a succinct confirmation; do not surface chunk details in the UI
       setNotice({ kind: "success", text: `Uploaded ${file.name} — available in the policy library.` });
     } catch (error) {
       setNotice({
         kind: "error",
-        text: `Policy upload failed. Start backend with backend/requirements.txt installed. ${error instanceof Error ? error.message.slice(0, 120) : ""}`
+        text: `Policy upload failed. ${error instanceof Error ? error.message.slice(0, 120) : ""}`
       });
     } finally {
+      event.target.value = "";
       setUploading(false);
     }
   }
@@ -103,9 +107,13 @@ export function PoliciesPage() {
               </div>
               <div className="workspace-command-status">
                 <span><Database size={15} /> {policyVersions.length} policy files</span>
-                <span><GitBranch size={15} /> Live backend health</span>
+                <span><GitBranch size={15} /> {error ? "Could not load policies" : "Policy versions"}</span>
               </div>
             </div>
+            {preview && <dialog className="policy-preview" ref={node => { if(node && !node.open) node.showModal(); }} onClose={() => setPreview("")}>
+              <button className="primary-action" onClick={() => setPreview("")}>Close</button>
+              <pre>{preview}</pre>
+            </dialog>}
             {notice && <NoticeBox notice={notice} onClose={() => setNotice(null)} />}
             <div>
               <section className="policy-main-column">
@@ -132,13 +140,16 @@ export function PoliciesPage() {
                     <div>
                       <span className="eyebrow">Upload pipeline</span>
                       <h2>Drop a policy file into the library</h2>
-                      <p>PDF, DOC, DOCX, Markdown, rich text, and email exports are added as a single policy file entry.</p>
+                      <p>PDF, DOCX, Markdown, HTML, TXT and email exports are added as a single policy file entry.</p>
                     </div>
                     <div className="policy-upload-note">
                       <Upload size={18} />
                       <span>{uploading ? "Processing file" : "Ready for upload"}</span>
                     </div>
                   </div>
+                  <label>Apply to department <select value={department} onChange={e => setDepartment(e.target.value)}>
+                    {["All","General","Sales","Legal","HR","Finance","Security"].map(d => <option key={d}>{d}</option>)}
+                  </select></label>
                   <label className="policy-upload-card">
                     <Upload size={22} />
                     <span>
@@ -146,7 +157,7 @@ export function PoliciesPage() {
                       <small>Click to browse. The backend adds the file to the library for checks and version compare.</small>
                     </span>
                     <ArrowRight size={18} />
-                    <input accept=".pdf,.doc,.docx,.eml,.html,.htm,.md,.rtf,.txt" disabled={uploading} onChange={uploadPolicy} type="file" />
+                    <input accept=".pdf,.docx,.eml,.html,.htm,.md,.txt" disabled={uploading} onChange={uploadPolicy} type="file" />
                   </label>
                 </div>
 
@@ -184,11 +195,14 @@ export function PoliciesPage() {
                             <strong>{policy.policy}</strong>
                             <small>{policy.section} · v{policy.version ?? 1}</small>
                           </div>
-                          <p className="muted">File ready for checks. Use Compare to review the latest version changes if needed.</p>
+                          <p className="muted">{policy.department ?? "All"} departments · {policy.enabled ? "Included in checks" : "Excluded from checks"}</p>
                         </div>
                         <div className="policy-card-actions">
                           <button className="ghost-button" onClick={() => void openPolicy(policy.policy)} type="button">
-                            Open PDF
+                            View clauses
+                          </button>
+                          <button className="ghost-button" onClick={() => void openPolicy(policy.policy, true)} type="button">
+                            Compare
                           </button>
                           <button onClick={() => void togglePolicy(policy)} type="button">
                             {policy.enabled === false ? "Enable" : "Disable"}

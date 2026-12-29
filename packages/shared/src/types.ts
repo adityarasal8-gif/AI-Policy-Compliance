@@ -1,6 +1,6 @@
 export type Severity = "low" | "medium" | "high" | "critical";
 
-export type PolicyOwner = "HR" | "Legal" | "Security" | "Finance" | "Compliance";
+export type PolicyOwner = "HR" | "Legal" | "Security" | "Finance" | "Compliance" | "Baseline";
 
 export type PolicyRule = {
   id: string;
@@ -16,6 +16,7 @@ export type PolicyReference = {
   section: string;
   owner: PolicyOwner;
   text: string;
+  department?: string;
   score?: number;
   enabled?: boolean;
   version?: number;

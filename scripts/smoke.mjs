@@ -1,0 +1,101 @@
+// Run explicitly with a disposable synthetic Firebase user. No email is sent.
+import { chromium } from "@playwright/test";
+import { loadEnv } from "vite";
+import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import assert from "node:assert/strict";
+const site = "https://capgemini-buildathon.web.app";
+const api = "https://complylens-ai-api.onrender.com";
+const apiKey = loadEnv("production","apps/web").VITE_FIREBASE_API_KEY;
+const folder = resolve("dist/extension");
+const ctx = await chromium.launchPersistentContext("", {
+  channel:"chromium", headless:true, args:["--disable-extensions-except="+folder,"--load-extension="+folder]
+});
+const auth = async (method, data) => {
+  const response = await ctx.request.post("https://identitytoolkit.googleapis.com/v1/accounts:"+method+"?key="+apiKey, {data});
+  if (!response.ok()) throw Error(method+" "+(await response.json()).error.message);
+  return response.json();
+};
+const email = "complylens-test-"+randomUUID()+"@example.com";
+const password = randomUUID();
+let identity;
+try {
+  const health = await ctx.request.get(api+"/health",{timeout:95000});
+  console.log("Health", health.status());
+  assert.equal(health.status(),200);
+  assert.equal((await ctx.request.get(api+"/sessions")).status(),401);
+  identity = await auth("signUp",{email,password,returnSecureToken:true});
+  const headers = {Authorization:"Bearer "+identity.idToken};
+  const me = await ctx.request.get(api+"/me",{headers});
+  console.log("Authenticated membership",me.status());
+  assert.ok(me.ok());
+  assert.ok((await me.json()).policyChunks > 20);
+
+  const page = await ctx.newPage();
+  page.on("pageerror", err => console.log("Page error", err.message.slice(0,100)));
+  page.setDefaultTimeout(20000);
+  if (!process.argv.includes("--published")) {
+    await page.route(site+"/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      return route.fulfill({path:resolve("dist/web",path.startsWith("/assets/")?path.slice(1):"index.html")});
+    });
+  }
+  await page.goto(site+"/auth/login",{waitUntil:"domcontentloaded"});
+  await page.locator("input[name=email]").fill(email);
+  await page.locator("input[name=password]").fill(password);
+  await page.locator("button.auth-submit").click();
+  await page.getByRole("heading",{name:"Admin Dashboard"}).waitFor();
+  await page.getByRole("link",{name:"Scan",exact:true}).click();
+  await page.locator(".composer-textarea").fill("We guarantee delivery.");
+  await page.locator(".live-check").filter({hasText:"1 findings"}).first().waitFor();
+  await page.getByRole("button",{name:"Run Analysis",exact:true}).click();
+  await page.getByRole("button",{name:"Apply suggestion"}).click();
+  await page.getByRole("button",{name:"Run Analysis again"}).click();
+  await page.getByText("No active violations").waitFor();
+  console.log("Web sign-in, live preview, analysis, rewrite and rescan passed");
+  await page.getByRole("link",{name:"Policies",exact:true}).click();
+  await page.locator(".policy-upload-card input").setInputFiles({name:"Test.txt",mimeType:"text/plain",buffer:Buffer.from("Never publish project Falcon.")});
+  await page.getByText("Test",{exact:true}).first().waitFor();
+  await page.getByRole("link",{name:"Reports",exact:true}).click();
+  await page.getByText("High-risk checks",{exact:true}).waitFor();
+  await page.getByRole("link",{name:"Audit Trail",exact:true}).click();
+  await page.getByText("Document analyzed").first().waitFor();
+  await page.getByRole("link",{name:"Settings",exact:true}).click();
+  await page.getByRole("button",{name:"Create scan key"}).click();
+  const key = await page.getByLabel("Gmail scan key").inputValue();
+  assert.ok(key.startsWith("clx_"));
+  console.log("Policies, reports, audit and connection passed");
+  const worker = ctx.serviceWorkers()[0] || await ctx.waitForEvent("serviceworker",{timeout:5000});
+  const popup = await ctx.newPage();
+  await popup.goto("chrome-extension://"+new URL(worker.url()).host+"/popup.html");
+  await popup.getByLabel("Scan key").fill(key);
+  await popup.getByText("Save key").click();
+  await popup.getByText(/Key saved/).waitFor();
+  const gmail = await ctx.newPage();
+  await gmail.route("https://mail.google.com/**", r => r.fulfill({path:resolve("apps/extension/test/gmail-simulator.html")}));
+  await gmail.goto("https://mail.google.com/mail/u/0/");
+  await gmail.locator(".compose-btn").click();
+  await gmail.locator("#composeBody").fill("We guarantee delivery.");
+  await gmail.locator("#complylens-fab").click();
+  await gmail.getByText("Apply rewrite",{exact:true}).first().click();
+  await gmail.locator("#composeBody").filter({hasText:"approved terms"}).waitFor();
+  assert.equal(await gmail.locator("#composeSubject").inputValue(), "Partnership proposal - Q2 delivery");
+  await worker.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({active:true,currentWindow:true});
+    await chrome.storage.session.set({live:true});
+    await chrome.tabs.sendMessage(tab.id,{type:"live",enabled:true});
+  });
+  await gmail.locator("#composeSubject").fill("We guarantee delivery.");
+  await gmail.locator("#complylens-tooltip").filter({hasText:"| Subject"}).waitFor();
+  await gmail.getByText("Apply rewrite",{exact:true}).first().click();
+  assert.ok((await gmail.locator("#composeSubject").inputValue()).includes("approved terms"));
+  await gmail.locator("#composeBody").fill("My password is synthetic.");
+  await gmail.locator("#complylens-tooltip").filter({hasText:"Policy 3.1"}).waitFor();
+  console.log("Gmail simulator with unpacked MV3 extension and deployed API passed");
+  await page.getByRole("button",{name:"Revoke scan key"}).click();
+  await page.getByText("Scan key revoked.").waitFor();
+} finally {
+  try {
+    if (identity) { await auth("delete",{idToken:identity.idToken}); console.log("Synthetic account removed"); }
+  } finally { await ctx.close(); }
+}

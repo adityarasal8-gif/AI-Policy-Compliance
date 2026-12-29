@@ -30,14 +30,14 @@ function ProtectedRoute({ children, role, redirectTo }: { children: ReactNode; r
           <div className="auth-copy">
             <span className="eyebrow">Secure policy workspace</span>
             <h1>Checking your access.</h1>
-            <p>Loading your Firebase session and Firestore profile.</p>
+            <p>Loading your Firebase session and workspace access. The free service may take a minute to wake up.</p>
           </div>
         </section>
       </main>
     );
   }
 
-  if (!user) {
+  if (!user || !profile) {
     return <Navigate replace to="/auth" />;
   }
 
@@ -73,14 +73,14 @@ function RoleGate({
           <div className="auth-copy">
             <span className="eyebrow">Secure policy workspace</span>
             <h1>Checking your access.</h1>
-            <p>Loading your Firebase session and Firestore profile.</p>
+            <p>Loading your Firebase session and workspace access. The free service may take a minute to wake up.</p>
           </div>
         </section>
       </main>
     );
   }
 
-  if (!user) {
+  if (!user || !profile) {
     return <Navigate replace to="/auth" />;
   }
 
@@ -99,6 +99,7 @@ function WorkspaceLanding() {
 }
 
 export function App() {
+  const {profile} = useAuth();
   return (
     <Routes>
       <Route path="/" element={<LandingPage />} />
@@ -122,7 +123,8 @@ export function App() {
       <Route path="/signup" element={<Navigate replace to="/auth/signup" />} />
       <Route path="/inbox" element={<Navigate replace to="/dashboard" />} />
       <Route path="/analytics" element={<Navigate replace to="/reports" />} />
-      <Route path="/reports" element={<ProtectedRoute><WorkspaceLanding /></ProtectedRoute>} />
+      <Route path="/reports" element={<ProtectedRoute><Navigate replace to={profile?.role === "admin" ? "/admin/reports" : "/employee/reports"} /></ProtectedRoute>} />
+      <Route path="/scan" element={<ProtectedRoute><DashboardPage scanner /></ProtectedRoute>} />
       <Route path="/activity" element={<RoleGate allow="employee" adminFallback="/audit" employeeFallback="/history"><Navigate replace to="/history" /></RoleGate>} />
       <Route path="/audit-trail" element={<Navigate replace to="/audit" />} />
       <Route path="/history-trail" element={<Navigate replace to="/history" />} />

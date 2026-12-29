@@ -31,7 +31,7 @@ const initialSummary: ReportSummary = {
 
 function ReportsView({ role }: { role: "admin" | "employee" }) {
   const [department, setDepartment] = useState("All");
-  const { data: summaryData, isLoading: loading } = useSWR(
+  const { error, data: summaryData, isLoading: loading } = useSWR(
     ["reportSummary", role, department],
     () => getReportSummary(role, department),
     { fallbackData: initialSummary }
@@ -47,16 +47,16 @@ function ReportsView({ role }: { role: "admin" | "employee" }) {
   const safety = metricByLabel("Writing safety");
   const topDepartment = insightByTitle("Top risky department");
   const reviewerSla = insightByTitle("Reviewer SLA");
-  const repeatPattern = insightByTitle("Repeated risky phrase");
+  const repeatPattern = insightByTitle("Most cited policy");
   const improvement = insightByTitle("Plain-language improvement");
-  const savedByAi = insightByTitle("Financial risk prevented") ?? insightByTitle("Ready to send");
+  const savedByAi = insightByTitle("Findings") ?? insightByTitle("Ready to send");
   const visibleMetrics = isAdmin ? summary.metrics.filter((metric) => metric.label !== "Risk value protected") : summary.metrics;
   const statusRows = isAdmin
     ? summary.departmentRisk.map((item) => ({ id: item.label, label: item.label, value: item.value, tone: item.tone, status: item.tone === "danger" ? "Coaching required" : "Monitor" }))
     : summary.recentSessions.map((session) => ({
         id: session.id,
         label: redactDocumentName(session.documentName),
-        value: Math.max(session.flaggedSections * 25, 8),
+        value: 100 - session.score,
         tone: session.status === "blocked" ? "danger" as const : session.flaggedSections ? "warning" as const : "success" as const,
         status: session.status === "blocked" ? "Manager review" : session.flaggedSections ? "Needs rewrite" : "Clean"
       }));
@@ -71,7 +71,7 @@ function ReportsView({ role }: { role: "admin" | "employee" }) {
           </div>
           <div className="workspace-command-status">
             <span>{isAdmin ? <TrendingDown size={15} /> : <UserCheck size={15} />} {isAdmin ? "Admin report" : "Personal report"}</span>
-            <span><RefreshCw size={15} /> {loading ? "Syncing" : "Backend data"}</span>
+            <span><RefreshCw size={15} /> {error ? "Reports unavailable" : loading ? "Syncing" : "Backend data"}</span>
           </div>
         </div>
 
@@ -160,7 +160,7 @@ function ReportsView({ role }: { role: "admin" | "employee" }) {
           </section>
 
           <section className="ops-card">
-            <PanelTitle label={isAdmin ? "Teams needing coaching" : "Saved by AI"} title={isAdmin ? "Repeat offender signal" : "What ComplyLens prevented"} />
+            <PanelTitle label={isAdmin ? "Teams needing coaching" : "Draft checks"} title={isAdmin ? "Department with most findings" : "Recent results"} />
             <div className="report-single-insight">
               <strong>{isAdmin ? (topDepartment?.value ?? "No team yet") : (savedByAi?.value ?? "0")}</strong>
               <span>{isAdmin ? (topDepartment?.title ?? "Team coaching") : (savedByAi?.title ?? "Drafts protected")}</span>
@@ -173,14 +173,14 @@ function ReportsView({ role }: { role: "admin" | "employee" }) {
             <div className="report-single-insight">
               <strong>{isAdmin ? (reviewerSla?.value ?? "0 open") : (repeatPattern?.value ?? "No pattern yet")}</strong>
               <span>{isAdmin ? (reviewerSla?.title ?? "Reviewer SLA") : (repeatPattern?.title ?? "Policy understanding score")}</span>
-              <p>{isAdmin ? (reviewerSla?.detail ?? "Open reviewer actions appear here.") : (repeatPattern?.detail ?? "Repeated risky phrases will appear after more scans.")}</p>
+              <p>{isAdmin ? (reviewerSla?.detail ?? "Open reviewer actions appear here.") : (repeatPattern?.detail ?? "Most cited policies will appear after more scans.")}</p>
             </div>
           </section>
         </div>
 
         <div className="report-evidence-grid">
           <section className="ops-card team-policy-card">
-            <PanelTitle label={isAdmin ? "Audit readiness" : "Recent checked drafts"} title={isAdmin ? "Evidence packets worth exporting" : "Simple badges, not analytics noise"} />
+            <PanelTitle label={isAdmin ? "Audit readiness" : "Recent checked drafts"} title={isAdmin ? "Evidence packets worth exporting" : "Recent outcomes"} />
             <div className="report-export-list">
               {summary.evidenceExports.map((item, index) => (
                 <article className={`report-export-row tone-${item.tone}`} key={`${item.title}-${index}`}>
@@ -196,12 +196,12 @@ function ReportsView({ role }: { role: "admin" | "employee" }) {
           </section>
 
           <section className="ops-card">
-            <PanelTitle label={isAdmin ? "Control timeline" : "Improvement timeline"} title={isAdmin ? "Risk stopped before delivery" : "Plain-language progress"} />
+            <PanelTitle label={isAdmin ? "Control timeline" : "Improvement timeline"} title={isAdmin ? "Findings by scan date" : "Plain-language progress"} />
             <div className="trend-chart report-outcome-chart">
-              {summary.trend.map((point, index) => <i key={`${point}-${index}`} style={{ height: `${Math.max((point / maxTrend) * 100, 8)}%` }} />)}
+              {summary.trend.map((point, index) => <i key={`${point}-${index}`} style={{ height: `${(point / maxTrend) * 100}%` }} />)}
             </div>
             <div className="report-value-note">
-              {isAdmin ? "Use this only as evidence of risk intercepted. Leadership actions above matter more than the chart." : `${improvement?.detail ?? "Fewer tall bars means fewer risky phrases in your drafts."}`}
+              {isAdmin ? "Finding counts from the 50 most recent scans, grouped by date." : `${improvement?.detail ?? "Fewer tall bars means fewer risky phrases in your drafts."}`}
             </div>
           </section>
         </div>

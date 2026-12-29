@@ -72,13 +72,14 @@ class CompanySettings(BaseModel):
     organizationId: str = "demo-org"
     organizationName: str = Field(default="My workspace", min_length=1, max_length=100)
     threshold: float = Field(default=0.62, ge=0, le=1)
-    activePolicySet: str = "seeded-enterprise-policy"
+    activePolicySet: str = Field(default="seeded-enterprise-policy", max_length=80)
 
 
 class HealthResponse(BaseModel):
     ok: bool
     service: str
     policy_chunks: int
+    retrieval: str = "tfidf"
 
 
 class EmployeeInvite(BaseModel):

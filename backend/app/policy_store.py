@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import math
-import os
 import re
 import uuid
 from collections import Counter
-from functools import lru_cache
+from .embeddings import encoder
 from pathlib import Path
 
 from .models import PolicyReference
@@ -45,15 +44,6 @@ def chunk_text(text: str, size: int = 700, overlap: int = 90) -> list[str]:
     return parts
 
 
-@lru_cache(maxsize=1)
-def encoder():
-    path = os.getenv("EMBEDDING_MODEL_DIR")
-    if path:
-        from sentence_transformers import SentenceTransformer
-        return SentenceTransformer(str(Path(path).resolve(strict=True)), device="cpu")
-    return None
-
-
 def normalized(words, weights):
     vec = {word: (1 + math.log(count)) * weights[word]
            for word, count in Counter(words).items() if word in weights}
@@ -88,7 +78,7 @@ class PolicyStore:
         weights = {k: 1 + math.log((1 + len(active)) / (1 + n)) for k, n in freq.items()}
         self.vectors = [normalized(row, weights) for row in words]
         self.weights = weights
-        self.dense = encoder().encode([r.text for r in active], normalize_embeddings=True) if active and encoder() else None
+        self.dense = encoder().index([r.text for r in active]) if active and encoder() else None
         self.active = active
         self._references = list(references)
 
@@ -110,6 +100,8 @@ class PolicyStore:
                     section=heading.group() if heading else section, owner=owner,
                     department=department, text=chunk, version=version, createdAt=createdAt,
                 ))
+        if not refs or len(self._references) + len(refs) > 2000:
+            raise ValueError("Invalid or oversized policy library")
         self.load_references(self._references + refs)
         return refs
 
@@ -117,7 +109,7 @@ class PolicyStore:
         if not self.active or not query.strip():
             return []
         query_vector = normalized(tokenize(query), self.weights)
-        dense = self.dense @ encoder().encode(query, normalize_embeddings=True) if self.dense is not None else None
+        dense = self.dense @ encoder().encode([query[:2000]])[0] if self.dense is not None else None
         ranked = []
         for i, ref in enumerate(self.active):
             if department and ref.department not in ("All", department):

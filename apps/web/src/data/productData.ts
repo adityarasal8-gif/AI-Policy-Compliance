@@ -28,8 +28,8 @@ export const heroMetrics = [
 
 export const homepageFeatures = [
   {
-    title: "Policy-grounded AI reasoning",
-    copy: "ComplyLens retrieves the exact company policy context behind every flag, then explains why the language creates legal, security, HR, or finance risk.",
+    title: "Clause retrieval",
+    copy: "Check relevant clauses alongside built-in risk warnings. Review the source before taking action.",
     icon: BrainCircuit
   },
   {
@@ -38,13 +38,13 @@ export const homepageFeatures = [
     icon: ShieldCheck
   },
   {
-    title: "Safe rewrite intelligence",
+    title: "Rewrite suggestions",
     copy: "Preserve intent while removing guarantees, data leakage, compensation exposure, or forward-looking statements.",
     icon: Wand2
   },
   {
     title: "Gmail-native governance",
-    copy: "Detect compose windows, scan drafts, explain policy context, and insert compliant alternatives without forcing users into another tool.",
+    copy: "Detect compose windows, scan drafts, explain policy context, and apply suggestions without forcing users into another tool.",
     icon: MailCheck
   },
   {
@@ -54,7 +54,7 @@ export const homepageFeatures = [
   },
   {
     title: "False-positive control",
-    copy: "Tune thresholds, dismiss low-confidence findings, mark safe cases, and keep review decisions auditable.",
+    copy: "Tune confidence thresholds and track reviewed events in the audit trail.",
     icon: Gauge
   }
 ];
@@ -62,8 +62,8 @@ export const homepageFeatures = [
 export const workflowSteps = [
   { title: "Ingest", copy: "Policies, handbooks, legal standards, security controls", icon: FileSearch },
   { title: "Retrieve", copy: "Relevant chunks ranked against the active draft", icon: GitBranch },
-  { title: "Reason", copy: "AI classifies severity, confidence, and business context", icon: BrainCircuit },
-  { title: "Rewrite", copy: "Safe alternatives keep the original intent intact", icon: Wand2 },
+  { title: "Reason", copy: "Check for risks and review supporting evidence", icon: BrainCircuit },
+  { title: "Rewrite", copy: "Review and edit suggested alternatives", icon: Wand2 },
   { title: "Audit", copy: "Every decision becomes traceable review history", icon: Fingerprint }
 ];
 

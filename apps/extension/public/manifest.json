@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ComplyLens Gmail Checker",
   "description": "Checks Gmail drafts against company policy before sending.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "action": {
     "default_popup": "popup.html",
     "default_title": "ComplyLens"
@@ -10,23 +10,21 @@
   "content_scripts": [
     {
       "matches": [
-        "https://mail.google.com/*",
-        "http://localhost/*",
-        "http://127.0.0.1/*"
+        "https://mail.google.com/*"
       ],
-      "js": ["content.js"],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ],
   "background": {
     "service_worker": "background.js"
   },
-  "permissions": ["activeTab", "storage", "tabs"],
+  "permissions": [
+    "storage"
+  ],
   "host_permissions": [
-    "https://mail.google.com/*",
-    "http://localhost/*",
-    "http://127.0.0.1/*",
-    "http://localhost:8000/*",
-    "http://127.0.0.1:8000/*"
+    "https://complylens-ai-api.onrender.com/*"
   ]
 }

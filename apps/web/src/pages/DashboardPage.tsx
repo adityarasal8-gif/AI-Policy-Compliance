@@ -7,8 +7,9 @@ import {
   type ComplianceReport,
   type Violation
 } from "@complylens/shared";
-import { getReportSummary } from "../api/complianceApi";
-import { analyzeDocument, analyzeUploadedDocument, getHealth, listAuditEvents, listEmployees, listPolicyVersions } from "../api/complianceApi";
+import { NoticeBox } from "../components/common/NoticeBox";
+import { getReportSummary, membership } from "../api/complianceApi";
+import { analyzeDocument, analyzeUploadedDocument, listAuditEvents, listEmployees, listPolicyVersions } from "../api/complianceApi";
 import { HighlightedEditor } from "../features/compliance/HighlightedEditor";
 import { useAuth } from "../auth/useAuth";
 import { WorkspaceShell } from "../layouts/WorkspaceShell";
@@ -25,9 +26,9 @@ const emptyReport: ComplianceReport = {
   violations: [],
   references: []
 };
-const departments = ["All", "Legal", "Sales", "HR", "Security", "Finance"];
+const departments = ["General", "Legal", "Sales", "HR", "Security", "Finance"];
 
-export function DashboardPage() {
+export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
   const { profile } = useAuth();
   const role = profile?.role ?? "employee";
   const [draft, setDraft] = useState("");
@@ -37,25 +38,24 @@ export function DashboardPage() {
   const [report, setReport] = useState<ComplianceReport>(emptyReport);
   const [hasRun, setHasRun] = useState(false);
   const [activeId, setActiveId] = useState("");
-  const [hiddenIds, setHiddenIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
-  const [department, setDepartment] = useState("Sales");
+  const [department, setDepartment] = useState(profile?.department || "General");
   const [team, setTeam] = useState("Outbound");
-  const { data: adminSummary, isLoading: adminLoading } = useSWR(
-    role === "admin" ? "dashboardAdminSummary" : null,
+  const { error: adminError, data: adminSummary, isLoading: adminLoading } = useSWR(
+    role === "admin" && !scanner ? "dashboardAdminSummary" : null,
     async () => {
       const [health, policies, audits, employees, summary] = await Promise.all([
-        getHealth(),
+        membership(),
         listPolicyVersions(),
         listAuditEvents("All"),
         listEmployees(),
-        getReportSummary("admin").catch(() => null)
+        getReportSummary("admin")
       ]);
-      const blockedMetric = summary?.metrics.find((m) => m.label === "Blocked before send");
+      const blockedMetric = summary?.metrics.find((m) => m.label === "High-risk checks");
       return {
-        policyChunks: health.policy_chunks,
+        policyChunks: health.policyChunks,
         policyCount: policies.length,
         openAuditCount: audits.filter((event) => event.status === "open").length,
         employeeCount: employees.length,
@@ -72,11 +72,41 @@ export function DashboardPage() {
   const blockedBeforeSend = adminSummary?.blockedBeforeSend ?? 0;
   
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const visibleViolations = report.violations.filter((violation) => !hiddenIds.includes(violation.id));
+  const visibleViolations = report.violations;
   const activeViolation = visibleViolations.find((violation) => violation.id === activeId) ?? visibleViolations[0];
   const canAnalyze = Boolean(selectedFile || draft.trim());
 
+  const revision = useRef(0);
+  const [live, setLive] = useState<ComplianceReport | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [liveError, setLiveError] = useState("");
+  const stale = hasRun && draft !== originalText;
+  useEffect(() => {
+    setLive(null);
+    setLiveError("");
+    setChecking(false);
+    if (selectedFile || !draft.trim() || loading || (hasRun && !stale)) return;
+    let active = true;
+    setChecking(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const report = await analyzeDocument({text:draft, department, team, documentName:"Live preview", threshold:0.62, preview:true});
+        if (active) setLive(report);
+      } catch { if (active) setLiveError("Live check unavailable. Retry with Run Analysis."); }
+      finally { if (active) setChecking(false); }
+    }, 900);
+    return () => { active = false; clearTimeout(timer); };
+  }, [draft, selectedFile, loading, hasRun, stale, department, team]);
+
+  function edit(value:string) {
+    revision.current++;
+    setDraft(value);
+    setSelectedFile(null);
+    setNotice(null);
+  }
+
   async function runAnalysis() {
+    const id = ++revision.current;
     if (!canAnalyze) {
       setNotice({ kind: "error", text: "Upload a file or type text before running analysis." });
       return;
@@ -87,32 +117,33 @@ export function DashboardPage() {
     try {
       if (selectedFile) {
         const result = await analyzeUploadedDocument(selectedFile, 0.62, department, team);
+        if (id !== revision.current) return;
+        setSelectedFile(null);
         setOriginalText(result.text);
         setDraft(result.text);
         setReport(result.report);
         setHasRun(true);
         setActiveId(result.report.violations[0]?.id ?? "");
-        setHiddenIds([]);
         setNotice({ kind: "success", text: `Analysis completed for ${redactDocumentName(selectedFile.name)}.` });
         return;
       }
 
       const nextReport = await analyzeDocument({ text: draft, documentName, threshold: 0.62, department, team });
+      if (id !== revision.current) return;
       setOriginalText(draft);
       setReport(nextReport);
       setHasRun(true);
       setActiveId(nextReport.violations[0]?.id ?? "");
-      setHiddenIds([]);
-      setNotice({ kind: "success", text: "Analysis completed with policy citations." });
+      setNotice({ kind: "success", text: "Analysis complete. Review the results below." });
     } catch (error) {
+      if (id !== revision.current) return;
       setOriginalText(draft);
       setReport(emptyReport);
       setHasRun(false);
       setActiveId("");
-      setHiddenIds([]);
       setNotice({
         kind: "error",
-        text: `Backend unavailable. ${error instanceof Error ? error.message.slice(0, 120) : ""}`
+        text: `Check failed. ${error instanceof Error ? error.message.slice(0, 120) : ""}`
       });
     } finally {
       setLoading(false);
@@ -120,17 +151,18 @@ export function DashboardPage() {
   }
 
   async function selectFile(file: File) {
+    const id = ++revision.current;
     setSelectedFile(file);
     setDocumentName(file.name);
     setOriginalText("");
     setHasRun(false);
     setReport(emptyReport);
     setActiveId("");
-    setHiddenIds([]);
     setNotice({ kind: "success", text: `${redactDocumentName(file.name)} is ready. Click Run Analysis to scan it.` });
 
-    if (/\.(txt|md|html|htm|eml|rtf)$/i.test(file.name)) {
-      setDraft(await file.text());
+    if (file.size <= 5000000 && /\.(txt|md)$/i.test(file.name)) {
+      const text = await file.text();
+      if (revision.current === id) setDraft(text);
     } else {
       setDraft("");
     }
@@ -169,6 +201,7 @@ export function DashboardPage() {
   }
 
   function startNextUpload() {
+    revision.current++;
     setDraft("");
     setOriginalText("");
     setDocumentName("No file selected");
@@ -176,7 +209,6 @@ export function DashboardPage() {
     setReport(emptyReport);
     setHasRun(false);
     setActiveId("");
-    setHiddenIds([]);
     setNotice(null);
     fileRef.current?.click();
   }
@@ -184,9 +216,9 @@ export function DashboardPage() {
   async function applyViolationRewrite(violation: Violation) {
     try {
       const nextDraft = applyRewrite(draft, violation);
-      setDraft(nextDraft);
-      setHiddenIds((ids) => [...new Set([...ids, violation.id])]);
-      setNotice({ kind: "success", text: "Suggested rewrite applied to the document draft." });
+      if (nextDraft === draft) throw new Error("Recheck the edited draft first.");
+      edit(nextDraft);
+      setNotice({ kind: "success", text: "Suggestion applied. Run Analysis again to update the report." });
     } catch (error) {
       setNotice({
         kind: "error",
@@ -197,65 +229,28 @@ export function DashboardPage() {
 
   function exportReportPdf() {
     if (!hasRun) return;
-    const escapePdf = (value: string) => value.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
-    const lines = [
-      "ComplyLens Analysis Report",
-      `Document: ${redactDocumentName(documentName)}`,
-      `Department: ${department} / ${team}`,
-      `Score: ${report.score} | Findings: ${visibleViolations.length} | Status: ${report.status}`,
-      `Summary: ${report.summary ?? "No summary"}`,
-      "",
-      "Findings, citations, and rewrites:",
-      ...visibleViolations.flatMap((violation, index) => [
-        `${index + 1}. ${violation.policyName} - ${violation.policySection}`,
-        `Severity: ${violation.severity} | Confidence: ${Math.round(violation.confidence * 100)}%`,
-        `Original: ${violation.quote}`,
-        `Why: ${violation.explanation}`,
-        `Citation: ${violation.ruleText}`,
-        `Suggested rewrite: ${violation.rewrite}`,
-        ""
-      ])
-    ].flatMap((line) => {
-      const chunks: string[] = [];
-      for (let index = 0; index < line.length; index += 92) chunks.push(line.slice(index, index + 92));
-      return chunks.length ? chunks : [""];
-    }).slice(0, 38);
-    const stream = [
-      "BT",
-      "/F1 10 Tf",
-      "50 785 Td",
-      "14 TL",
-      ...lines.map((line) => `(${escapePdf(line)}) Tj T*`),
-      "ET"
-    ].join("\n");
-    const objects = [
-      "<< /Type /Catalog /Pages 2 0 R >>",
-      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-      `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
-      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
-    ];
-    let pdf = "%PDF-1.4\n";
-    const offsets = [0];
-    objects.forEach((object, index) => {
-      offsets.push(pdf.length);
-      pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    });
-    const xref = pdf.length;
-    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-    offsets.slice(1).forEach((offset) => {
-      pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
-    });
-    pdf += `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${xref}\n%%EOF`;
-    const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `${redactDocumentName(documentName).replace(/\W+/g, "-") || "analysis-report"}.pdf`;
-    anchor.click();
-    URL.revokeObjectURL(url);
+    const page = window.open("", "_blank");
+    if (!page) {
+      setNotice({kind:"error",text:"Allow popups to print or save a PDF."});
+      return;
+    }
+    page.opener = null;
+    page.document.title = "ComplyLens review";
+    const pre = page.document.createElement("pre");
+    pre.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.55 system-ui";
+    pre.textContent = ["ComplyLens review", department, report.summary, new Date().toISOString(),
+      ...report.violations.flatMap(v => ["", v.policyName + " · " + v.policySection, v.severity, v.ruleText, v.explanation, v.rewrite])].join("\n");
+    page.document.body.appendChild(pre);
+    page.print();
   }
 
-  if (role === "admin") {
+  const liveStatus = <div aria-live="polite" className="live-check">
+    {checking ? "Checking draft…" : liveError || (live ? live.summary : "")}
+    {live?.violations.slice(0, 3).map(v => <p key={v.id}>{v.severity} · {v.policySection} · {v.explanation}</p>)}
+    {stale && <strong>Draft changed. Run Analysis again to update the saved report.</strong>}
+  </div>;
+
+  if (role === "admin" && !scanner) {
     return (
       <WorkspaceShell role="admin">
         <section className="ops-dashboard simple-dashboard">
@@ -266,16 +261,17 @@ export function DashboardPage() {
             </div>
             <div className="workspace-command-status">
               <span><ShieldCheck size={15} /> Admin mode</span>
-              <span><MailCheck size={15} /> Extension ready</span>
+              <Link className="primary-action" to="/scan">Check a draft</Link>
             </div>
           </div>
 
+          {adminError && <p role="alert">Dashboard unavailable. Please refresh.</p>}
           <div className="admin-dashboard-grid">
             <Link className="admin-dashboard-card primary" to="/policies">
               <Database size={20} />
               <span>Policy memory</span>
               <strong>{policyCount} files loaded</strong>
-              <small>Upload company rules and review the active policy library.</small>
+              <small>{policyChunks} active clauses across policy versions.</small>
             </Link>
             <Link className="admin-dashboard-card" to="/audit">
               <History size={20} />
@@ -287,7 +283,7 @@ export function DashboardPage() {
               <KeyRound size={20} />
               <span>Integrations</span>
               <strong>API + Extension</strong>
-              <small>Generate API keys and configure extension/webhook setup.</small>
+              <small>Connect the Gmail extension with a temporary scan key.</small>
             </Link>
             <Link className="admin-dashboard-card" to="/settings">
               <UsersRound size={20} />
@@ -302,12 +298,12 @@ export function DashboardPage() {
               <div className="admin-section-head">
                 <div>
                   <span className="eyebrow">Risk overview</span>
-                  <h2>Business value this month</h2>
+                  <h2>Workspace activity</h2>
                 </div>
                 <BarChart3 size={20} />
               </div>
               <div className="admin-report-grid">
-                <div><BarChart3 size={17} /><span>Risk stopped</span><strong>{blockedBeforeSend}</strong><small>messages blocked before sending</small></div>
+                <div><BarChart3 size={17} /><span>High-risk checks</span><strong>{blockedBeforeSend}</strong><small>checks flagged for review</small></div>
                 <div><ShieldCheck size={17} /><span>Policy versions</span><strong>{policyCount}</strong><small>live records from backend storage</small></div>
                 <div><AlertTriangle size={17} /><span>Open escalations</span><strong>{openAuditCount}</strong><small>need reviewer decision</small></div>
               </div>
@@ -321,9 +317,9 @@ export function DashboardPage() {
                 <MailCheck size={20} />
               </div>
               <div className="insight-list">
-                <div><CheckCircle2 size={16} /> Build extension package</div>
-                <div><KeyRound size={16} /> Add API endpoint in Admin</div>
-                <div><UsersRound size={16} /> Assign employees after install</div>
+                <div><CheckCircle2 size={16} /> Download the extension from Settings</div>
+                <div><KeyRound size={16} /> Create a scan key in Settings</div>
+                <div><UsersRound size={16} /> Connect in Chrome and reload Gmail</div>
               </div>
             </section>
           </div>
@@ -338,7 +334,7 @@ export function DashboardPage() {
         <div className="workspace-command-bar compact-command-bar">
           <div>
             <h1>Compliance Workspace</h1>
-            <p>Upload a file or write text, run one analysis, then review the full result in a focused workspace.</p>
+            <p>Typed drafts are checked automatically after a pause. Run Analysis to save a report.</p>
           </div>
           <button className="secondary-action-button" onClick={startNextUpload} type="button">
             <RefreshCw size={15} />
@@ -346,19 +342,20 @@ export function DashboardPage() {
           </button>
         </div>
 
+        {notice && <NoticeBox notice={notice} onClose={() => setNotice(null)} />}
         <div className="employee-workspace-grid">
           <section className={`employee-analysis-panel ${hasRun ? "has-results" : ""}`}>
             <div className="workspace-input-stage" onDragEnter={handleDrag} onDragLeave={handleDrag} onDragOver={handleDrag} onDrop={dropDocument}>
               <div className="department-filter-row">
                 <label>
                   Department
-                  <select value={department} onChange={(event) => setDepartment(event.target.value)}>
+                  <select disabled={role !== "admin" || loading} value={department} onChange={(event) => setDepartment(event.target.value)}>
                     {departments.map((item) => <option key={item} value={item}>{item}</option>)}
                   </select>
                 </label>
                 <label>
                   Team
-                  <input value={team} onChange={(event) => setTeam(event.target.value)} />
+                  <input disabled={loading} maxLength={80} value={team} onChange={(event) => setTeam(event.target.value)} />
                 </label>
               </div>
               <div
@@ -375,7 +372,7 @@ export function DashboardPage() {
                   <UploadCloud size={34} />
                 </div>
                 <strong>{selectedFile ? selectedFile.name : "Drop a document here"}</strong>
-                <span>PDF, DOCX, DOC, and more</span>
+                <span>PDF, DOCX, TXT, MD, EML or HTML · up to 5 MB</span>
                 <small>{dragActive ? "Release to attach this file" : selectedFile ? "File ready for analysis" : "Click the box or drag a file onto it"}</small>
               </div>
 
@@ -390,18 +387,15 @@ export function DashboardPage() {
                 <textarea
                   aria-label="Write or paste text for compliance analysis"
                   className="composer-textarea"
-                  onChange={(event) => {
-                    setDraft(event.target.value);
-                    setSelectedFile(null);
-                    setDocumentName("Typed compliance check");
-                    setNotice({ kind: "success", text: "Draft updated. Run Analysis again to refresh the findings." });
-                  }}
+                  onChange={event => { edit(event.target.value); setDocumentName("Typed compliance check"); }}
+                  maxLength={80000}
                   placeholder="Write or paste text here if you do not want to upload a file."
                   value={draft}
                 />
               </div>
 
-              <input accept=".txt,.md,.pdf,.doc,.docx,.eml,.html,.htm,.rtf" hidden onChange={uploadDocument} ref={fileRef} type="file" />
+              {liveStatus}
+              <input accept=".txt,.md,.pdf,.docx,.eml,.html,.htm" hidden onChange={uploadDocument} ref={fileRef} type="file" />
 
               <div className="analysis-action-row">
                 <button className="secondary-action-button" onClick={() => fileRef.current?.click()} type="button">
@@ -420,18 +414,29 @@ export function DashboardPage() {
                 <div className="analysis-results-head">
                   <div>
                     <span className="eyebrow">Analysis result</span>
-                    <h2>{visibleViolations.length ? `${visibleViolations.length} policy issue${visibleViolations.length === 1 ? "" : "s"} found` : "No risky language found"}</h2>
+                    <p>{report.summary}</p>
+                    <h2>{stale ? "Previous scan" : visibleViolations.length ? `${visibleViolations.length} policy issue${visibleViolations.length === 1 ? "" : "s"} found` : "No risky language found"}</h2>
                   </div>
                   <button className="secondary-action-button" onClick={startNextUpload} type="button">
                     <UploadCloud size={15} />
                     Upload another
                   </button>
-                  <button className="secondary-action-button" onClick={exportReportPdf} type="button">
+                  <button className="secondary-action-button" disabled={stale} onClick={exportReportPdf} type="button">
                     <Download size={15} />
                     Export PDF
                   </button>
                 </div>
 
+                {!!report.references?.length && !stale && (
+                  <details className="retrieval-panel">
+                    <summary>Retrieved clauses ({report.references.length})</summary>
+                    <p>These passages provide context. A match alone does not establish a violation.</p>
+                    {report.references.map(ref => <article key={ref.id}>
+                      <strong>{ref.policy} · v{ref.version} · {ref.section}</strong>
+                      <p>{ref.text}</p>
+                    </article>)}
+                  </details>
+                )}
                 <div className="result-workspace">
                   <div className="result-document-pane">
                     <div className="result-pane-title">
@@ -451,14 +456,13 @@ export function DashboardPage() {
                       <textarea
                         aria-label="Editable compliance draft"
                         className="document-textarea"
-                        onChange={(event) => {
-                          setDraft(event.target.value);
-                          setNotice({ kind: "success", text: "Draft updated. Run Analysis again to refresh the findings." });
-                        }}
+                        onChange={event => edit(event.target.value)}
+                        maxLength={80000}
                         placeholder="Edit the draft here after rewrites are applied."
                         value={draft}
                       />
                     </label>
+                    {liveStatus}
                     <div className="analysis-action-row analysis-action-row--inline">
                       <button className="primary-work-action run-analysis-button" disabled={loading || !canAnalyze} onClick={() => void runAnalysis()} type="button">
                         <ArrowUp size={16} />
@@ -480,24 +484,25 @@ export function DashboardPage() {
                           <span>{violation!.violatedPolicy ?? `${violation!.policyName}, ${violation!.policySection}`}</span>
                         </div>
                         <p>{violation!.explanation}</p>
+                        <details><summary>Evidence</summary><p>{violation!.ruleText}</p></details>
                         <div className="rewrite-box">
                           <strong>Suggested rewrite</strong>
                           <span>{violation!.rewrite}</span>
                         </div>
-                        <button onClick={() => applyViolationRewrite(violation!)} type="button">
+                        <button disabled={stale} onClick={() => applyViolationRewrite(violation!)} type="button">
                           <CheckCircle2 size={15} />
-                          Apply safe rewrite
+                          Apply suggestion
                         </button>
                       </article>
                     ))}
-                    {!visibleViolations.length && (
+                    {!stale && !visibleViolations.length && (
                       <article className="result-finding-card">
                         <div className="finding-card-top">
-                          <span><CheckCircle2 size={14} /> Clear</span>
-                          <small>Ready to send</small>
+                          <span><CheckCircle2 size={14} /> {report.status}</span>
+                          <small>Review before sending</small>
                         </div>
                         <h3>No active violations</h3>
-                        <p>This draft does not contain the seeded risky language checks.</p>
+                        <p>{report.summary}</p>
                       </article>
                     )}
                   </div>

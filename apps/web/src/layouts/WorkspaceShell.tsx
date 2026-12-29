@@ -11,16 +11,17 @@ type WorkspacePersonalization = {
 function getWorkspaceLinks(role: WorkspaceRole) {
   if (role === "admin") {
     return [
-      { to: "/dashboard", label: "Workspace", icon: FileText },
+      { to: "/admin", label: "Overview", icon: Home },
+      { to: "/scan", label: "Scan", icon: FileText },
       { to: "/policies", label: "Policies", icon: Shield },
       { to: "/admin/reports", label: "Reports", icon: BarChart3 },
       { to: "/audit", label: "Audit Trail", icon: Activity },
-      { to: "/settings", label: "Admin", icon: Settings }
+      { to: "/settings", label: "Settings", icon: Settings }
     ];
   }
 
   return [
-    { to: "/dashboard", label: "Workspace", icon: FileText },
+    { to: "/employee", label: "Workspace", icon: FileText },
     { to: "/employee/reports", label: "Reports", icon: BarChart3 },
     { to: "/history", label: "History", icon: Activity },
     { to: "/settings", label: "Settings", icon: Settings }
@@ -87,7 +88,10 @@ export function WorkspaceShell({ children, role }: { children: React.ReactNode; 
           </div>
         </div>
       </aside>
-      <section className="workspace-main">{children}</section>
+      <section className="workspace-main">
+        {profile?.temporary && <div className="preview-note">Free preview · Data resets on server restart. Use sample content only. {profile.modelEnabled ? "Manual scans may use Groq." : "Local rules and retrieval only."}</div>}
+        {children}
+      </section>
     </main>
   );
 }

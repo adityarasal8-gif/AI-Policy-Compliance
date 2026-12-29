@@ -1,8 +1,10 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useState } from "react";
 import useSWR from "swr";
-import { BarChart3, Bell, CheckCircle2, Gauge, KeyRound, Palette, Puzzle, RefreshCw, ShieldCheck, SlidersHorizontal, UserPlus, UsersRound } from "lucide-react";
+import { Bell, Gauge, Palette, ShieldCheck, SlidersHorizontal, UserPlus, UsersRound } from "lucide-react";
 import { useAuth } from "../auth/useAuth";
-import { inviteEmployee, listEmployees, saveCompanySettings, updateEmployeeStatus, getReportSummary } from "../api/complianceApi";
+import { sendEmailVerification } from "firebase/auth";
+
+import { connectGmail, disconnectGmail, inviteEmployee, listEmployees, saveCompanySettings, updateEmployeeStatus } from "../api/complianceApi";
 import { NoticeBox } from "../components/common/NoticeBox";
 import { PanelTitle } from "../components/common/PanelTitle";
 import { WorkspaceShell } from "../layouts/WorkspaceShell";
@@ -10,30 +12,20 @@ import { maskEmail } from "../lib/privacy";
 import type { Notice } from "../types";
 import type { Employee } from "@complylens/shared";
 
-const adminReports = [
-  { label: "Risk stopped", value: "38", note: "messages blocked this month" },
-  { label: "Top policy", value: "Privacy", note: "most common violation" },
-  { label: "Rewrite use", value: "74%", note: "accepted safe rewrites" }
-];
-
 const employeePreferences = [
   { title: "File checks", copy: "PDF, DOCX, email, and typed text scans stay available from Workspace.", icon: ShieldCheck },
-  { title: "History", copy: "Your previous checks are listed in the History tab and beside the workspace.", icon: Bell },
+  { title: "History", copy: "Your previous checks are listed in the History tab.", icon: Bell },
   { title: "Assigned by admin", copy: "Admins manage policy uploads, access, and company rules.", icon: UsersRound }
 ];
 
 type Personalization = {
   accent: "indigo" | "emerald" | "amber";
   density: "comfortable" | "compact";
-  defaultInput: "upload" | "text";
-  rewriteTone: "plain" | "formal" | "friendly";
 };
 
 const defaultPersonalization: Personalization = {
   accent: "indigo",
   density: "comfortable",
-  defaultInput: "upload",
-  rewriteTone: "plain"
 };
 
 function loadPersonalization(): Personalization {
@@ -46,14 +38,14 @@ function loadPersonalization(): Personalization {
 }
 
 export function SettingsPage() {
-  const { profile } = useAuth();
+  const { profile, user, refresh } = useAuth();
   const role = profile?.role ?? "employee";
   const [notice, setNotice] = useState<Notice>(null);
   const [saving, setSaving] = useState(false);
   const [personalization, setPersonalization] = useState<Personalization>(() => loadPersonalization());
-  const [apiKey, setApiKey] = useState("");
-  const [webhookUrl, setWebhookUrl] = useState("https://company.com/api/complylens/webhook");
-  const [extensionSteps, setExtensionSteps] = useState(["build", "load"]);
+  const [code, setCode] = useState("");
+  const [gmail, setGmail] = useState("");
+  const [department, setDepartment] = useState("Sales");
   const { data: employeesData, mutate: mutateEmployees } = useSWR(
     role === "admin" ? "employees" : null,
     () => listEmployees(),
@@ -61,23 +53,23 @@ export function SettingsPage() {
   );
   const employees = employeesData as Employee[];
 
-  const [inviteEmail, setInviteEmail] = useState("employee@company.com");
-  const [adminMetrics, setAdminMetrics] = useState<typeof adminReports>(adminReports);
-  const [riskStopped, setRiskStopped] = useState<number>(0);
+  const [inviteEmail, setInviteEmail] = useState("");
 
-  const { data: summaryData } = useSWR(
-    role === "admin" ? "settingsReportSummary" : null,
-    () => getReportSummary("admin"),
-    { fallbackData: null }
-  );
-
-  useEffect(() => {
-    if (summaryData) {
-      const blocked = summaryData.metrics.find((m) => m.label === "Blocked before send")?.value ?? 0;
-      setRiskStopped(blocked);
-      setAdminMetrics((items) => items.map((it) => it.label === "Risk stopped" ? { ...it, value: String(blocked) } : it));
+  async function switchWorkspace(workspace: string) {
+    if (!user) return;
+    const key = "workspace-" + user.uid;
+    const previous = sessionStorage.getItem(key) || "";
+    try {
+      await disconnectGmail().catch(() => undefined);
+      setGmail("");
+      sessionStorage.setItem(key, workspace.trim());
+      await refresh();
+      window.location.assign("/dashboard");
+    } catch (e) {
+      sessionStorage.setItem(key, previous);
+      setNotice({kind:"error",text:e instanceof Error ? e.message : "Cannot open workspace."});
     }
-  }, [summaryData]);
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -90,6 +82,7 @@ export function SettingsPage() {
         threshold: Number(form.get("threshold") ?? 0.62),
         activePolicySet: String(form.get("activePolicySet") ?? "seeded-enterprise-policy")
       });
+      await refresh();
       setNotice({ kind: "success", text: "Workspace settings saved." });
     } catch (error) {
       setNotice({
@@ -108,17 +101,11 @@ export function SettingsPage() {
     setNotice({ kind: "success", text: "Workspace personalization updated." });
   }
 
-  function generateApiKey() {
-    const token = `cl_prod_${Math.random().toString(36).slice(2, 8)}_${Math.random().toString(36).slice(2, 14)}`;
-    setApiKey(token);
-    setNotice({ kind: "success", text: "API key generated. Store real production keys in a secure backend vault." });
-  }
-
   async function submitInvite() {
     try {
-      const employee = await inviteEmployee({ email: inviteEmail, name: inviteEmail.split("@")[0] || "New employee", department: "Sales", role: "employee", sendEmail: true });
+      const employee = await inviteEmployee({ email: inviteEmail, name: inviteEmail.split("@")[0] || "New employee", department, role: "employee", sendEmail: false });
       await mutateEmployees((items) => [employee, ...(items || [])], { revalidate: false });
-      setNotice({ kind: "success", text: `Invite created for ${maskEmail(employee.email)}. ${employee.emailStatus === "sent" ? "Email sent." : "Invitation stored securely."}` });
+      setNotice({ kind: "success", text: `Invite created for ${maskEmail(employee.email)}. ${employee.emailStatus === "sent" ? "Email sent." : "Share the workspace code with this person. No email was sent."}` });
     } catch (error) {
       setNotice({ kind: "error", text: `Could not invite employee. ${error instanceof Error ? error.message.slice(0, 120) : ""}` });
     }
@@ -129,40 +116,32 @@ export function SettingsPage() {
       const updated = await updateEmployeeStatus(employee.id, status);
       await mutateEmployees((items) => items?.map((item) => item.id === updated.id ? updated : item), { revalidate: false });
     } catch {
-      await mutateEmployees((items) => items?.map((item) => item.id === employee.id ? { ...item, status } : item), { revalidate: false });
+      setNotice({kind:"error",text:"Access update failed. Try again."});
     }
-  }
-
-  function toggleExtensionStep(step: string) {
-    setExtensionSteps((steps) => steps.includes(step) ? steps.filter((item) => item !== step) : [...steps, step]);
   }
 
   const profileForm = (
     <form className="settings-form" onSubmit={save}>
       <PanelTitle label={role === "admin" ? "Organization" : "Profile"} title={role === "admin" ? "Company profile" : "Employee account"} />
       <label>
-        {role === "admin" ? "Organization name" : "Name"}
-        <input defaultValue={profile?.workspaceName ?? (role === "admin" ? "Workspace" : "Employee User")} name="organizationName" />
+        {role === "admin" ? "Organization name" : "Company"}
+        <input readOnly={role !== "admin"} required maxLength={100} defaultValue={profile?.workspaceName ?? (role === "admin" ? "Workspace" : "Employee User")} name="organizationName" />
       </label>
       <label>
         Work email
-        <input defaultValue={profile?.email ?? "employee@company.com"} name="email" />
+        <input readOnly defaultValue={profile?.email ?? "employee@company.com"} name="email" />
       </label>
       {role === "admin" && (
         <>
           <label>
-            Active policy set
-            <input defaultValue="seeded-enterprise-policy" name="activePolicySet" />
-          </label>
-          <label>
             Confidence threshold
-            <input defaultValue="0.62" max="0.95" min="0.2" name="threshold" step="0.01" type="number" />
+            <input defaultValue={profile?.threshold} max="0.95" min="0.2" name="threshold" step="0.01" type="number" />
           </label>
         </>
       )}
-      <button className="primary-action" disabled={saving} type="submit">
+      {role === "admin" && <button className="primary-action" disabled={saving} type="submit">
         {saving ? "Saving..." : "Save"}
-      </button>
+      </button>}
     </form>
   );
 
@@ -190,23 +169,6 @@ export function SettingsPage() {
           ))}
         </div>
       </div>
-      <div className="preference-grid">
-        <label>
-          Default work input
-          <select value={personalization.defaultInput} onChange={(event) => updatePersonalization({ defaultInput: event.target.value as Personalization["defaultInput"] })}>
-            <option value="upload">Upload first</option>
-            <option value="text">Text first</option>
-          </select>
-        </label>
-        <label>
-          Rewrite tone
-          <select value={personalization.rewriteTone} onChange={(event) => updatePersonalization({ rewriteTone: event.target.value as Personalization["rewriteTone"] })}>
-            <option value="plain">Plain and simple</option>
-            <option value="formal">Formal legal</option>
-            <option value="friendly">Friendly workplace</option>
-          </select>
-        </label>
-      </div>
     </section>
   );
 
@@ -219,12 +181,46 @@ export function SettingsPage() {
             <p>{role === "admin" ? "Manage people, policies, extension setup, company profile, and simple risk reports." : "Manage your employee profile and review how compliance checks work."}</p>
           </div>
           <div className="workspace-command-status">
-            <span><Gauge size={15} /> Threshold 0.62</span>
+            <span><Gauge size={15} /> Threshold {profile?.threshold}</span>
             <span><ShieldCheck size={15} /> Human review active</span>
           </div>
         </div>
         {notice && <NoticeBox notice={notice} onClose={() => setNotice(null)} />}
 
+        <div className="connection-grid">
+          <section className="ops-card settings-form">
+            <PanelTitle label="Membership" title="Switch workspace" />
+            {role === "admin" && <label>Workspace code for invited users
+              <input readOnly onFocus={e => e.target.select()} value={profile?.workspaceId || ""} />
+            </label>}
+            <label>Join with an invitation
+              <input value={code} onChange={e => setCode(e.target.value)} placeholder="Paste the company workspace code" />
+            </label>
+            {user && !user.emailVerified && <button type="button" onClick={async () => {
+              try {
+                await sendEmailVerification(user);
+                setNotice({kind:"success",text:"Check your email, verify it and sign in again."});
+              } catch { setNotice({kind:"error",text:"Verification email unavailable. Try again later."}); }
+            }}>Send verification email</button>}
+            <button className="primary-action" disabled={!code.trim()} onClick={() => void switchWorkspace(code)}>Join workspace</button>
+            <button className="ghost-button" onClick={() => void switchWorkspace("")}>Return to my private workspace</button>
+          </section>
+          <section className="ops-card settings-form">
+            <PanelTitle label="Gmail" title="Connect Chrome" />
+            <p>Extract the <a href="/complylens-extension.zip" download>extension ZIP</a>. In chrome://extensions enable Developer mode, choose Load unpacked and select the extracted folder. Reload Gmail.</p>
+            <p>Paste the scan key in the extension popup. It expires within an hour or when the server restarts. Only use sample drafts in the free preview.</p>
+            <button className="primary-action" onClick={async () => {
+              try { setGmail((await connectGmail()).token); }
+              catch { setNotice({kind:"error",text:"Could not create a scan key."}); }
+            }}>Create scan key</button>
+            {gmail && <input aria-label="Gmail scan key" type="password" readOnly value={gmail} onFocus={e => e.target.select()} />}
+            {gmail && <button onClick={() => void navigator.clipboard.writeText(gmail).then(() => setNotice({kind:"success",text:"Scan key copied."}), () => setNotice({kind:"error", text:"Select the key and copy it manually."}))}>Copy scan key</button>}
+            <button className="ghost-button" onClick={async () => {
+              try { await disconnectGmail(); setGmail(""); setNotice({kind:"success",text:"Scan key revoked."}); }
+              catch { setNotice({kind:"error",text:"Could not revoke scan key."}); }
+            }}>Revoke scan key</button>
+          </section>
+        </div>
         {role === "employee" ? (
           <div className="employee-settings-layout">
             <div className="employee-settings-top">
@@ -256,10 +252,13 @@ export function SettingsPage() {
                 <div className="employee-invite-row">
                   <UserPlus size={18} />
                   <div>
-                    <strong>Invite employee</strong>
+                    <strong>Authorize a verified email</strong>
+                    <select aria-label="Department" value={department} onChange={e => setDepartment(e.target.value)}>
+                      {["General","Sales","Legal","Finance","Security","HR"].map(d => <option key={d}>{d}</option>)}
+                    </select>
                     <input aria-label="Employee invite email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} />
                   </div>
-                  <button onClick={() => void submitInvite()} type="button">Send</button>
+                  <button onClick={() => void submitInvite()} type="button">Authorize</button>
                 </div>
                 <div className="employee-table">
                   {employees.map((employee) => (
@@ -283,60 +282,6 @@ export function SettingsPage() {
                 </div>
               </section>
 
-              <section className="ops-card">
-                <PanelTitle label="Simple reports" title="Admin risk view" />
-                <div className="admin-report-grid">
-                  {adminMetrics.map((report) => (
-                    <div key={report.label}>
-                      <BarChart3 size={17} />
-                      <span>{report.label}</span>
-                      <strong>{report.value}</strong>
-                      <small>{report.note}</small>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <section className="ops-card">
-                <PanelTitle label="Integrations" title="API and extension setup" />
-                <div className="admin-integration-panel">
-                  <div className="api-key-box">
-                    <KeyRound size={18} />
-                    <div>
-                      <strong>API key</strong>
-                      <code>{apiKey || "Not generated yet"}</code>
-                    </div>
-                    <button onClick={generateApiKey} type="button">
-                      <RefreshCw size={14} />
-                      Generate
-                    </button>
-                  </div>
-                  <label className="webhook-field">
-                    Webhook endpoint
-                    <input value={webhookUrl} onChange={(event) => setWebhookUrl(event.target.value)} />
-                  </label>
-                  <div className="extension-checklist">
-                    {[
-                      ["build", "Run npm run build:extension"],
-                      ["load", "Load apps/extension/dist in Chrome"],
-                      ["api", "Set backend URL to http://127.0.0.1:8000"],
-                      ["assign", "Assign employees after install"]
-                    ].map(([id, label]) => (
-                      <button className={extensionSteps.includes(id) ? "done" : ""} key={id} onClick={() => toggleExtensionStep(id)} type="button">
-                        <CheckCircle2 size={15} />
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="integration-setup-card">
-                  <Puzzle size={18} />
-                  <div>
-                    <strong>Production integration path</strong>
-                    <span>Point web, extension, and webhook clients to the same backend analysis endpoints so policy logic stays centralized.</span>
-                  </div>
-                </div>
-              </section>
             </div>
           ) : null}
           </div>

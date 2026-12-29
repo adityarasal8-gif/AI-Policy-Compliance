@@ -122,7 +122,7 @@ class ComplianceService:
             detail=f"{len(references)} policy chunks indexed for {owner} as version {version}.",
             owner=owner,
             event_type="policy",
-            department=owner,
+            department=department,
         )
         return references
 
@@ -414,13 +414,12 @@ class ComplianceService:
             for violation in session.report.violations:
                 policy_counts[violation.policyName] += 1
         max_department = max(department_counts.values() or [1])
-        max_policy = max(policy_counts.values() or [1])
         department_risk = [
-            ReportBar(label=label, value=round((value / max_department) * 100), tone="danger" if value >= max_department else "warning")
+            ReportBar(label=label, value=round((value / max(1, sum(department_counts.values()))) * 100), tone="danger" if value >= max_department else "warning")
             for label, value in sorted(department_counts.items(), key=lambda item: item[1], reverse=True)[:6]
         ]
         policy_violations = [
-            ReportBar(label=label, value=round((value / max_policy) * 100), tone="warning")
+            ReportBar(label=label, value=round((value / max(1, sum(policy_counts.values()))) * 100), tone="warning")
             for label, value in policy_counts.most_common(6)
         ]
         trend = [trend_counts[key] for key in sorted(trend_counts.keys())[-8:]]

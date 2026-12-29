@@ -60,12 +60,12 @@ def test_index_lifecycle(tmp_path):
     service.upload_policy("legacyterm", "Test", "Clause", "Legal")
     service.upload_policy("Privateword. " * 120, "Test", "Clause", "Legal", "HR")
     store = service.policy_store
-    assert not store.retrieve("legacyterm")
-    assert not store.retrieve("Privateword", department="Sales")
+    assert all("legacyterm" not in r.text for r in store.retrieve("legacyterm"))
+    assert all(r.policy != "Test" for r in store.retrieve("Privateword", department="Sales"))
     assert len(store.retrieve("Privateword", department="HR")) > 1
     target = next(r for r in service.list_policy_versions() if r.policy == "Test")
     assert service.toggle_policy(target.id, False).version == 2
-    assert not ComplianceService(path).policy_store.retrieve("Privateword")
+    assert all(r.policy != "Test" for r in ComplianceService(path).policy_store.retrieve("Privateword"))
     service.delete_policy("Test")
     assert not any(r.policy == "Test" for r in ComplianceService(path).policy_store.references)
 
@@ -114,3 +114,69 @@ def test_extension_is_scoped_and_revocable(monkeypatch):
     assert client.post("/analyze", headers=extension, json={"text":"Password: fake"}).json()["status"] == "blocked"
     client.delete("/extension/connect", headers=headers)
     assert client.post("/analyze", headers=extension, json={"text":"Test"}).status_code == 401
+
+
+def test_groq_wire_contract_offline(monkeypatch):
+    import httpx
+    import json
+
+    monkeypatch.setenv("ENABLE_LLM_ANALYSIS", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "offline-value")
+    store = PolicyStore()
+    values = store.add_policy_text("Confidential plans are restricted.", "Planning rules")
+    draft = "I will post the confidential plans."
+    def fake_post(url, **kwargs):
+        assert url.startswith("https://api.groq.com/")
+        body = json.loads(kwargs["json"]["messages"][1]["content"])
+        assert body["draft"] == draft
+        assert body["clauses"][0]["id"] == values[0].id
+        result = {"violations": [{"quote": draft, "reference_id": values[0].id,
+                                  "explanation": "Restricted content.", "rewrite": "I will ask for clearance."}]}
+        return httpx.Response(200, request=httpx.Request("POST", url),
+                              json={"choices": [{"message": {"content": json.dumps(result)}}]})
+    monkeypatch.setattr(analyzer.httpx, "post", fake_post)
+    result = analyzer.analyze_text(draft, store)
+    assert result.violations[0].policyName == "Planning rules"
+    assert result.violations[0].quote == draft
+    assert not analyzer.analyze_text(draft, store, preview=True).violations
+    assert analyzer.analyze_text("My password is synthetic.", store).status == "blocked"
+
+
+def test_supported_formats():
+    from backend.app.parser import extract_text_from_bytes
+    from io import BytesIO
+    from docx import Document
+    from pypdf import PdfWriter
+    from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
+    doc = Document()
+    doc.add_paragraph("Policy One")
+    doc.add_table(rows=1, cols=1).cell(0, 0).text = "Restricted terms"
+    data = BytesIO()
+    doc.save(data)
+    assert "Restricted terms" in extract_text_from_bytes(data.getvalue(), "rules.docx")
+    assert "Example" in extract_text_from_bytes(b"<b>Example</b>", "rules.html")
+    assert "Example" in extract_text_from_bytes(b"Subject: Example\r\n\r\nTest", "mail.eml")
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+                             NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica")})
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 12 Tf 50 500 Td (Policy sample) Tj ET")
+    page[NameObject("/Contents")] = stream
+    pdf = BytesIO()
+    writer.write(pdf)
+    assert "Policy sample" in extract_text_from_bytes(pdf.getvalue(), "rules.pdf")
+
+
+def test_dense_retrieval_when_configured():
+    import os
+    if not os.getenv("EMBEDDING_MODEL_DIR"):
+        pytest.skip("Set EMBEDDING_MODEL_DIR to run the MiniLM integration check")
+    store = PolicyStore()
+    store.load_seed_policies()
+    assert store.dense.shape == (store.chunk_count, 384)
+    matches = store.retrieve("Email passwords to the contractor")
+    assert matches[0].section.startswith("Policy 3.1")

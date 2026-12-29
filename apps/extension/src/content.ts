@@ -1,14 +1,9 @@
 import { applyRewrite, type ComplianceReport, type RewriteResponse, type Violation } from "@complylens/shared";
 
-const ROOT_CLASS = "complylens-extension-root";
-const HIGHLIGHT_CLASS = "complylens-risk-highlight";
 const FAB_ID = "complylens-fab";
 const TOOLTIP_ID = "complylens-tooltip";
 
 const AUTO_SCAN_IDLE_MS = 900;
-const AUTO_SCAN_MIN_BODY_CHARS = 12;
-const AUTO_SCAN_MIN_SUBJECT_CHARS = 3;
-
 const PANEL_MIN_WIDTH = 260;
 const PANEL_MAX_WIDTH = 360;
 const PANEL_MIN_HEIGHT = 240;
@@ -24,47 +19,84 @@ let latestReport: ComplianceReport | null = null;
 let latestSubject = "";
 let latestBody = "";
 let latestCombined = "";
-let lastScanAt = 0;
 let liveScanTimer = 0;
+let generation = 0;
+let draftOwner: HTMLElement | null = null;
+let active: HTMLElement | null = null;
+let live = false;
+let lastError = "";
+const selector = '[contenteditable="true"][role="textbox"][aria-label*="Message Body"], [contenteditable="true"][role="textbox"][g_editable="true"], div.Am.Al.editable[contenteditable="true"]';
 
-void initialize();
+function invalidate() {
+  generation++;
+  clearTimeout(liveScanTimer);
+  latestReport = null;
+  latestCombined = "";
+  lastError = "";
+  hideTooltip();
+  updateHighlights();
+}
 
 function initialize() {
   injectStyles();
   positionFab();
+  let queued = false;
   const observer = new MutationObserver(() => {
-    positionFab();
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      if (draftOwner && getCompose() !== draftOwner) {
+        draftOwner = null;
+        invalidate();
+      }
+      positionFab();
+    });
   });
-  observer.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
-
-  window.addEventListener("resize", positionFab, { passive: true });
-  window.addEventListener("scroll", positionFab, { passive: true, capture: true });
-  document.addEventListener("input", scheduleLiveScan, { passive: true, capture: true });
+  observer.observe(document.body, { childList:true, subtree:true, attributeFilter:["aria-hidden","class"] });
+  window.addEventListener("resize", positionFab, { passive:true });
+  window.addEventListener("scroll", positionFab, { passive:true, capture:true });
+  document.addEventListener("focusin", event => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const compose = target.closest<HTMLElement>(selector) ??
+      target.closest('[role="dialog"]')?.querySelector<HTMLElement>(selector);
+    if (compose && active !== compose) {
+      active = compose;
+      invalidate();
+      positionFab();
+    }
+  }, true);
+  document.addEventListener("input", event => {
+    if (!(event.target instanceof HTMLElement)) return;
+    if (!getCompose()?.contains(event.target) && event.target !== getSubjectInput()) return;
+    invalidate();
+    if (live) liveScanTimer = window.setTimeout(() => {
+      if (getDraftSnapshot().combined) void scanDraft(true);
+    }, AUTO_SCAN_IDLE_MS);
+  }, true);
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === "live") {
+      live = Boolean(message.enabled);
+      invalidate();
+      sendResponse({ok:true});
+      return false;
+    }
     if (message?.type === "getSnapshot") {
       sendResponse(getCurrentState());
       return false;
     }
-
     if (message?.type === "scanCurrentDraft") {
-      void scanDraft().then(() => sendResponse(getCurrentState())).catch((error) => {
-        sendResponse({ snapshot: getDraftSnapshot(), report: null, error: (error as Error).message });
-      });
+      void scanDraft().then(() => sendResponse(getCurrentState()));
       return true;
     }
-
     if (message?.type === "applyCurrentRewrite") {
-      if (latestReport?.violations[0]) {
-        void applyViolationRewrite(latestReport.violations[0]).then(() => sendResponse({ ok: true })).catch((error) => {
-          sendResponse({ ok: false, error: (error as Error).message });
-        });
-      } else {
-        sendResponse({ ok: false, error: "No violations to rewrite" });
-      }
+      const violation = latestReport?.violations.find(v => v.id === message.id);
+      if (!violation) { sendResponse({ok:false}); return false; }
+      void applyViolationRewrite(violation).then(ok => sendResponse({ok}));
       return true;
     }
-
     return false;
   });
 }
@@ -84,11 +116,9 @@ function injectStyles() {
 }
 
 function getCompose() {
-  const candidates = Array.from(document.querySelectorAll<HTMLElement>('[role="textbox"][aria-label*="Message Body"]'));
-  if (!candidates.length) return null;
-
-  const visible = candidates.filter((element) => element.getAttribute("aria-hidden") !== "true" && element.getClientRects().length > 0);
-  return (visible.length ? visible[visible.length - 1] : candidates[candidates.length - 1]) ?? null;
+  const visible = Array.from(document.querySelectorAll<HTMLElement>(selector))
+    .filter(el => el.getClientRects().length && !el.closest('[aria-hidden="true"]'));
+  return active && visible.includes(active) ? active : visible.at(-1) ?? null;
 }
 
 function getComposeAnchor() {
@@ -112,45 +142,37 @@ function setSubjectText(text: string) {
   if (!subject) return false;
   subject.focus();
   subject.select();
-  document.execCommand("insertText", false, text);
-  return true;
+  return document.execCommand("insertText", false, text);
 }
 
 function getComposeText() {
   return getCompose()?.innerText ?? "";
 }
 
-function setComposeText(text: string) {
+function replaceQuoteInCompose(quote: string, rewrite: string) {
   const compose = getCompose();
   if (!compose) return false;
-  compose.focus();
-  document.execCommand("selectAll", false, undefined);
-  document.execCommand("insertText", false, text);
-  return true;
-}
-
-function replaceQuoteInCompose(quote: string, rewrite: string): boolean {
-  const compose = getCompose();
-  if (!compose) return false;
-  
-  compose.focus();
-  const selection = window.getSelection();
-  if (selection) {
-    selection.collapse(compose, 0);
+  const walker = document.createTreeWalker(compose, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const index = node.textContent?.indexOf(quote) ?? -1;
+    if (index < 0) continue;
+    const range = new Range();
+    range.setStart(node,index);
+    range.setEnd(node,index+quote.length);
+    compose.focus();
+    const selection = window.getSelection();
+    if (!selection) return false;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return document.execCommand("insertText", false, rewrite);
   }
-  
-  if (window.find(quote, false, false, true, false, false, false)) {
-    document.execCommand("insertText", false, rewrite);
-    return true;
-  }
-  
   return false;
 }
 
 function getDraftSnapshot(): DraftSnapshot {
   const subject = getSubjectText().trim();
   const body = getComposeText().trim();
-  const combined = [subject ? `Subject: ${subject}` : "", body ? `Body:\n${body}` : ""].filter(Boolean).join("\n\n");
+  const combined = [subject, body].filter(Boolean).join("\n\n");
   return { subject, body, combined };
 }
 
@@ -164,15 +186,8 @@ function getCurrentState() {
   return {
     snapshot: getDraftSnapshot(),
     report: latestReport,
+    error: lastError,
   };
-}
-
-async function readApiBaseUrl() {
-  return new Promise<string>((resolve) => {
-    chrome.storage?.local?.get(["complylensApiBaseUrl"], (result) => {
-      resolve(result.complylensApiBaseUrl || "http://127.0.0.1:8000");
-    });
-  });
 }
 
 type BackendPortResponse<T> = {
@@ -234,14 +249,8 @@ function requestBackendViaPort<T>(type: "analyze" | "rewrite", payload: Record<s
   });
 }
 
-async function analyzeDraft(text: string) {
-  const payload = { text, documentName: "gmail-draft", threshold: 0.62 };
-  return requestBackendViaPort<ComplianceReport>("analyze", payload);
-}
-
-async function rewriteDraftText(text: string, policyContext?: string) {
-  const payload = { text, policyContext };
-  return requestBackendViaPort<RewriteResponse>("rewrite", payload);
+async function analyzeDraft(text:string, preview=false) {
+  return requestBackendViaPort<ComplianceReport>("analyze", {text, preview});
 }
 
 function setStyles(element: HTMLElement, styles: Partial<CSSStyleDeclaration>) {
@@ -328,27 +337,6 @@ function togglePanel() {
   }
 }
 
-function findQuoteRect(quote: string) {
-  const compose = getCompose();
-  if (!compose || !quote.trim()) return null;
-
-  const walker = document.createTreeWalker(compose, NodeFilter.SHOW_TEXT);
-  let node: Node | null = walker.nextNode();
-  while (node) {
-    const text = node.textContent ?? "";
-    const start = text.indexOf(quote);
-    if (start >= 0) {
-      const range = document.createRange();
-      range.setStart(node, start);
-      range.setEnd(node, start + quote.length);
-      const rect = range.getBoundingClientRect();
-      if (rect.width > 0 || rect.height > 0) return rect;
-    }
-    node = walker.nextNode();
-  }
-  return null;
-}
-
 function updateHighlights() {
   if (!('highlights' in CSS)) return;
   
@@ -359,9 +347,8 @@ function updateHighlights() {
   }
 
   const ranges: Range[] = [];
-  // Only highlight the top (first) violation to present a single suggested rewrite
-  const top = latestReport.violations[0];
-  if (top && !isSubjectViolation(top) && top.quote.trim()) {
+  for (const top of latestReport.violations) {
+    if (isSubjectViolation(top) || !top.quote.trim()) continue;
     const quote = top.quote.trim();
     const walker = document.createTreeWalker(compose, NodeFilter.SHOW_TEXT);
     let node: Node | null = walker.nextNode();
@@ -430,8 +417,9 @@ function positionTooltip(_quote?: string, _source: "Subject" | "Body" = "Body") 
   const available = side === "right" ? rightSpace : leftSpace;
   const width = Math.min(PANEL_MAX_WIDTH, available);
 
-  if (width < 160) {
-    panel.style.display = "none";
+  if (width < 220) {
+    setStyles(panel, {left:"8px", top:"10px", width:"min(360px,calc(100vw - 16px))", height:"55vh"});
+
     return;
   }
 
@@ -540,7 +528,9 @@ function renderTooltip(state: "ready" | "loading" | "error", message = "") {
 
   const title = createElement("strong", { text: "ComplyLens" });
   setStyles(title, { fontSize: "14px", letterSpacing: "0.02em" });
-  header.append(title);
+  const close = actionButton("Close");
+  close.addEventListener("click", hideTooltip);
+  header.append(title, close);
 
   if (latestReport) {
     const score = createElement("span", { text: `${latestReport.score}%` });
@@ -612,10 +602,7 @@ function renderTooltip(state: "ready" | "loading" | "error", message = "") {
     paddingRight: "4px"
   });
 
-  // Render only the top (first) violation so a single rewrite is suggested
-  const topViolation = latestReport.violations[0];
-  if (topViolation) cardsContainer.append(violationCard(topViolation));
-  
+  for (const violation of latestReport.violations) cardsContainer.append(violationCard(violation));
   tooltip.append(cardsContainer);
   tooltip.style.display = "block";
   positionTooltip(latestReport.violations[0]?.quote, isSubjectViolation(latestReport.violations[0]) ? "Subject" : "Body");
@@ -623,88 +610,48 @@ function renderTooltip(state: "ready" | "loading" | "error", message = "") {
 }
 
 async function applyViolationRewrite(violation: Violation) {
-  if (!violation) return;
-  const quote = violation.quote.trim();
-  const rewrite = violation.rewrite.trim();
-  if (!quote || !rewrite) return;
-  
-  const appliesToSubject = isSubjectViolation(violation);
-
-  try {
-    let success = false;
-    
-    if (appliesToSubject) {
-      const nextText = applyRewrite(latestSubject, violation);
-      if (nextText !== latestSubject) {
-        success = setSubjectText(nextText);
-      }
-    } else {
-      success = replaceQuoteInCompose(quote, rewrite);
-      if (!success) {
-        const nextText = applyRewrite(latestBody, violation);
-        if (nextText !== latestBody) {
-          success = setComposeText(nextText);
-        }
-      }
-    }
-
-    if (!success) {
-      renderTooltip("error", "Could not locate the exact quote in the draft to apply the rewrite.");
-      return;
-    }
-
-    const snapshot = getDraftSnapshot();
-    setLatestSnapshot(snapshot);
-    try {
-      latestReport = await analyzeDraft(snapshot.combined);
-      updateHighlights();
-    } catch {
-      latestReport = null;
-      updateHighlights();
-    }
-
-    lastScanAt = Date.now();
-    renderTooltip("ready");
-  } catch (error) {
-    renderTooltip("error", `Rewrite unavailable. ${error instanceof Error ? error.message.slice(0, 120) : ""}`);
+  if (getCompose() !== draftOwner || latestCombined !== getDraftSnapshot().combined ||
+      !latestReport?.violations.includes(violation)) {
+    renderTooltip("error", "Draft changed. Scan it again.");
+    return false;
   }
+  const ok = isSubjectViolation(violation)
+    ? setSubjectText(applyRewrite(latestSubject, violation))
+    : replaceQuoteInCompose(violation.quote, violation.rewrite);
+  if (!ok) {
+    renderTooltip("error", "Cannot safely replace this formatted text. Please edit it manually.");
+    return false;
+  }
+  await scanDraft();
+  return true;
 }
 
-async function scanDraft(snapshot?: DraftSnapshot) {
-  const next = snapshot ?? getDraftSnapshot();
-  setLatestSnapshot(next);
-  if (!next.subject && !next.body) {
-    latestReport = null;
-    renderTooltip("error", "Open a Gmail compose window and enter draft text first.");
+async function scanDraft(preview = false) {
+  clearTimeout(liveScanTimer);
+  const id = ++generation;
+  draftOwner = getCompose();
+  const snapshot = getDraftSnapshot();
+  setLatestSnapshot(snapshot);
+  latestReport = null;
+  lastError = "";
+  updateHighlights();
+  if (!snapshot.combined) {
+    lastError = "Open a Gmail compose window and enter draft text first.";
+    renderTooltip("error", lastError);
     return;
   }
-
   renderTooltip("loading");
   try {
-    latestReport = await analyzeDraft(next.combined);
+    const report = await analyzeDraft(snapshot.combined, preview);
+    if (id !== generation || getCompose() !== draftOwner || snapshot.combined !== getDraftSnapshot().combined) return;
+    latestReport = report;
     updateHighlights();
-    lastScanAt = Date.now();
     renderTooltip("ready");
   } catch (error) {
-    latestReport = null;
-    updateHighlights();
-    lastScanAt = Date.now();
-    renderTooltip("error", `Backend unavailable. ${error instanceof Error ? error.message.slice(0, 120) : ""}`);
+    if (id !== generation) return;
+    lastError = error instanceof Error ? error.message.slice(0, 150) : "Scan unavailable.";
+    renderTooltip("error", lastError);
   }
 }
 
-function scheduleLiveScan() {
-  window.clearTimeout(liveScanTimer);
-  liveScanTimer = window.setTimeout(() => {
-    const next = getDraftSnapshot();
-    const shouldScan = next.body.length >= AUTO_SCAN_MIN_BODY_CHARS || next.subject.length >= AUTO_SCAN_MIN_SUBJECT_CHARS;
-    if (!shouldScan) return;
-    if (next.combined === latestCombined) return;
-    if (Date.now() - lastScanAt < 1100) return;
-    void scanDraft(next);
-  }, AUTO_SCAN_IDLE_MS);
-}
-
-function getComposeState() {
-  return getCurrentState();
-}
+initialize();
