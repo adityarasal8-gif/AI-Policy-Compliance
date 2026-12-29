@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ComplyLens Gmail Checker",
   "description": "Checks Gmail drafts against company policy before sending.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "action": {
     "default_popup": "popup.html",
     "default_title": "ComplyLens"

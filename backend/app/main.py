@@ -384,7 +384,7 @@ def analyze(payload: AnalyzeRequest, user: dict = Depends(get_current_user), ser
     if user["db_role"] != "admin":
         payload.department = user["department"]
     employee_id = user["db_id"]
-    report = service.analyze(payload, employee_id=employee_id)
+    report = service.analyze(payload, employee_id=employee_id, gmail=user.get("extension", False))
     logger.info("analysis completed score=%s violations=%s", report.score, report.flaggedSections)
     return report
 

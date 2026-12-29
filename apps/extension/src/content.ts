@@ -520,7 +520,7 @@ function violationCard(violation: Violation) {
   return wrap;
 }
 
-function renderTooltip(state: "ready" | "loading" | "error", message = "") {
+function renderTooltip(state: "ready" | "loading" | "error", message = "", preview = false) {
   const tooltip = ensureTooltip();
   tooltip.replaceChildren();
 
@@ -567,6 +567,13 @@ function renderTooltip(state: "ready" | "loading" | "error", message = "") {
   const bodyMeta = createElement("div", { text: `Body: ${latestBody ? `${latestBody.split(/\s+/).filter(Boolean).length} words` : "empty"}` });
   setStyles(bodyMeta, { color: "#64748b" });
   meta.append(subjectLine, bodyMeta);
+  if (state === "ready") {
+    const saved = createElement("small", { text: preview
+      ? "Live preview · Rescan to save a summary"
+      : "Scan summary saved to your workspace" });
+    setStyles(saved, { color: "#475569", fontSize: "12px" });
+    meta.append(saved);
+  }
   tooltip.append(meta);
 
   if (state === "loading") {
@@ -653,7 +660,7 @@ async function scanDraft(preview = false) {
     if (id !== generation || getCompose() !== draftOwner || snapshot.combined !== getDraftSnapshot().combined) return;
     latestReport = report;
     updateHighlights();
-    renderTooltip("ready");
+    renderTooltip("ready", "", preview);
   } catch (error) {
     if (id !== generation) return;
     lastError = error instanceof Error ? error.message.slice(0, 150) : "Scan unavailable.";

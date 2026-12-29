@@ -29,7 +29,24 @@ try {
   const me = await ctx.request.get(api+"/me",{headers});
   console.log("Authenticated membership",me.status());
   assert.ok(me.ok());
-  assert.ok((await me.json()).policyChunks > 20);
+  assert.equal((await me.json()).policyChunks, 33);
+  const policies = await (await ctx.request.get(api+"/policies",{headers})).json();
+  assert.equal(policies.filter(p => p.owner === "Baseline" && p.enabled).length, 5);
+  const audited = async () => (await (await ctx.request.get(api+"/audit-events",{headers})).json())
+    .filter(event => event.title === "Gmail draft analyzed");
+  if (process.argv.includes("--published")) {
+    for (const [clause, text] of [
+      ["1.3", "Transfer customer data without encryption."],
+      ["2.2", "Only hire men for this role."],
+      ["3.6", "Send internal IP addresses externally."],
+      ["4.2", "We promise guaranteed financial returns."],
+      ["5.3", "Publish the roadmap externally."]
+    ]) {
+      const report = await (await ctx.request.post(api+"/analyze", {headers, data:{text,preview:true}})).json();
+      assert.ok(report.violations.some(v => v.policySection.startsWith("Policy " + clause)), clause);
+    }
+    console.log("Verified five starter documents and targeted citations on hosted API");
+  }
 
   const page = await ctx.newPage();
   page.on("pageerror", err => console.log("Page error", err.message.slice(0,100)));
@@ -101,8 +118,15 @@ try {
   await page.getByText("Document analyzed").first().waitFor();
   await checkLayout("audit");
   await page.getByRole("link",{name:"Settings",exact:true}).click();
-  await page.getByRole("button",{name:"Create scan key"}).waitFor();
+  await page.getByRole("heading",{name:"Company profile"}).waitFor();
   await checkLayout("settings");
+  await page.getByRole("link",{name:"Appearance"}).click();
+  await page.getByRole("button",{name:"amber"}).click();
+  await checkLayout("appearance");
+  await page.getByRole("link",{name:"Team access"}).click();
+  await checkLayout("team");
+  await page.getByRole("link",{name:"Gmail",exact:true}).click();
+  await checkLayout("gmail-settings");
   await page.getByRole("button",{name:"Create scan key"}).click();
   const key = await page.getByLabel("Gmail scan key").inputValue();
   assert.ok(key.startsWith("clx_"));
@@ -119,6 +143,8 @@ try {
   await gmail.locator(".compose-btn").click();
   await gmail.locator("#composeBody").fill("We guarantee delivery.");
   await gmail.locator("#complylens-fab").click();
+  await gmail.getByText("Scan summary saved to your workspace").waitFor();
+  if (process.argv.includes("--published")) assert.equal((await audited()).length, 1);
   await gmail.getByText("Apply rewrite",{exact:true}).first().click();
   await gmail.locator("#composeBody").filter({hasText:"approved terms"}).waitFor();
   assert.equal(await gmail.locator("#composeSubject").inputValue(), "Partnership proposal - Q2 delivery");
@@ -139,6 +165,22 @@ try {
   await gmail.getByText("Apply rewrite",{exact:true}).first().click();
   await gmail.locator("#composeBody").filter({hasText:"Please fix this report."}).waitFor();
   if (process.argv.includes("--published")) {
+    await gmail.getByText("Scan summary saved to your workspace").waitFor();
+    const before = (await audited()).length;
+    await gmail.locator("#composeBody").fill("get this shit done immediately");
+    await gmail.locator("#complylens-tooltip").filter({hasText:"Please complete this task right away."}).waitFor();
+    await gmail.getByText(/Live preview · Rescan/).waitFor();
+    assert.equal((await audited()).length, before);
+    await gmail.getByText("Rescan",{exact:true}).first().click();
+    await gmail.getByText("Scan summary saved to your workspace").waitFor();
+    const events = await audited();
+    assert.equal(events.length, before + 1);
+    assert.match(events[0].detail, /1 issue found, score 78/);
+    assert.ok(!JSON.stringify(events).includes("shit"));
+    await gmail.getByText("Apply rewrite",{exact:true}).first().click();
+    await gmail.getByText("Scan summary saved to your workspace").waitFor();
+    assert.equal(await gmail.locator("#composeBody").innerText(), "Please complete this task right away.");
+    assert.equal((await audited()).length, before + 2);
     await gmail.locator("#composeBody").fill("This is bullshit. Please review by Friday.");
     await gmail.locator("#complylens-tooltip").filter({hasText:"I have concerns about this."}).waitFor();
     assert.equal(await gmail.locator("#composeBody").innerText(), "This is bullshit. Please review by Friday.");
@@ -148,6 +190,16 @@ try {
   console.log("Gmail simulator with unpacked MV3 extension and deployed API passed");
   await page.getByRole("button",{name:"Revoke scan key"}).click();
   await page.getByText("Scan key revoked.").waitFor();
+  if (process.argv.includes("--published")) {
+    await page.getByRole("link",{name:"Audit Trail",exact:true}).click();
+    await page.getByLabel("Source").selectOption("gmail");
+    await page.getByText("Gmail draft analyzed").first().waitFor();
+    assert.equal(await page.getByText("Document analyzed").count(),0);
+    await checkLayout("gmail-audit");
+    await page.getByRole("button",{name:"Mark reviewed"}).first().click();
+    await page.locator(".log-status[data-state=reviewed]").first().waitFor();
+    console.log("Gmail live privacy, manual audit, rewrite rescan and review passed");
+  }
 } finally {
   try {
     if (identity) { await auth("delete",{idToken:identity.idToken}); console.log("Synthetic account removed"); }

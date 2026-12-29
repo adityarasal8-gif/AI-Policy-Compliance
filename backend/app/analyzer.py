@@ -12,6 +12,8 @@ from pydantic import BaseModel, Field
 
 from .models import ComplianceReport, PolicyReference, Violation
 from .policy_store import PolicyStore, tokenize
+from .tone import rewrite_request
+from .baseline import starter_section, match_starter
 
 logger = logging.getLogger(__name__)
 SECRET = re.compile(
@@ -69,15 +71,20 @@ def conduct_suggestion(sentence: str) -> tuple[list[tuple[int, int]], str]:
         source.extend([index] * len(part))
         offsets.append(offsets[-1] + (2 if ord(char) > 0xffff else 1))
 
-    spans, pieces = [], []
+    matches = [(source[m.start()], source[m.end()-1] + 1, m.group().casefold())
+               for m in FOUL_LANGUAGE.finditer("".join(normalized))]
+    spans = [(offsets[a], offsets[b]) for a, b, _ in matches]
+    if SECRET.search(sentence):
+        return spans, SECRET_REWRITE
+    request = rewrite_request(sentence, matches)
+    if request and not has_foul_language(request):
+        return spans, request
+    pieces = []
     cursor = 0
     pending = ""
-    for match in FOUL_LANGUAGE.finditer("".join(normalized)):
-        start, end = source[match.start()], source[match.end()-1] + 1
-        spans.append((offsets[start], offsets[end]))
+    for start, end, word in matches:
         before, after = pending + sentence[cursor:start], sentence[end:]
         pending = ""
-        word = match.group().casefold()
         direct = re.search(r"\byou(?: are|['’]re)? (?:such )?(?:an? )?(?:(?:so|really|very|stupid) )?$", before, re.I)
         command = re.search(r"\bstop being (?:an? )?$", before, re.I)
         question = re.search(r"\b(why|where|when|how|who|what) the $", before, re.I)
@@ -154,7 +161,14 @@ def conduct_suggestion(sentence: str) -> tuple[list[tuple[int, int]], str]:
         elif word in {"stupid", "crappy"} or word.endswith("tty"):
             replacement = "questionable" if modifier else "unhelpful"
         elif re.search(r"\b(?:this|that|the|your|my|their|our) $", before, re.I):
-            replacement = "issue" if not modifier else "problematic"
+            if re.match(r" +(?:still |already )?(?:needs|done|finished|fixed|completed|resolved|was|is|must|has|should|will|can|takes|does|works|keeps|immediately|now|asap)\b", after, re.I):
+                replacement = "task"
+            elif modifier:
+                pending = before
+                cursor = end + 1
+                continue
+            else:
+                replacement = "issue"
         elif re.search(r"\ban? $", before, re.I):
             before = re.sub(r"\ban $", "a ", before, flags=re.I)
             replacement = "questionable" if modifier else "person I disagree with"
@@ -177,9 +191,8 @@ def conduct_suggestion(sentence: str) -> tuple[list[tuple[int, int]], str]:
         cursor = end
     pieces.append(pending + sentence[cursor:])
     result = "".join(pieces)
-    if sentence[:1].isupper():
-        result = result[:1].upper() + result[1:]
-    return spans, SECRET_REWRITE if SECRET.search(sentence) else result
+    result = result[:1].upper() + result[1:]
+    return spans, result
 
 
 class Finding(BaseModel):
@@ -253,10 +266,14 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
     # Index explicit prohibitions separately. Shared subject matter alone is not evidence.
     has_policies = False
     prohibitions = {}
+    starters = {}
     for ref in store.active:
         if department and ref.department not in ("All", department):
             continue
         has_policies = True
+        if code := starter_section(ref):
+            starters[code] = ref
+            continue
         for match in re.finditer(r"\b(?:must not|shall not|never|do not)\s+(\w+)\s+([^.!?\n]{3,220})", ref.text, re.I):
             objects = set(tokenize(match[2])) - {"without", "approval", "approved", "authorization"}
             prohibitions.setdefault(match[1].lower(), []).append((objects, ref))
@@ -272,6 +289,15 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
             rule = ("critical", SECRET, "Sensitive information", "Check for credentials or private identifiers before sharing.", SECRET_REWRITE)
         else:
             rule = next((item for item in RULES if item[1].search(sentence)), None)
+        if not secret:
+            matches = list(match_starter(sentence, starters))
+            if matches and threshold <= .95:
+                for reference, risk, replacement in matches:
+                    add(sentence, reference, risk, .95,
+                        "This wording may conflict with " + reference.section + ". Check the cited clause.",
+                        replacement)
+                if not rule or rule[0] == "medium" or any(risk == "high" for _, risk, _ in matches):
+                    continue
         if not rule:
             words = set(tokenize(sentence))
             for verb in re.findall(r"\b\w+\b", sentence.lower()):
@@ -291,18 +317,28 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
         ref = next((r for r in matches if terms.intersection(tokenize(r.text)) and
                     (SECRET.search(r.text) if secret else len(terms.intersection(tokenize(r.text))) >= 2
                      or any(w in r.text.lower() for w in terms & {"guarantee", "promise", "salary", "payroll", "forecast"}))), None)
+        if secret:
+            personal = re.match(r"(?:aadhaar|passport|pan number|ssn|social security|credit card|card number|\d)", secret[0], re.I)
+            ref = starters.get("1.1" if personal else "3.1", ref)
+        elif title == "Confidential HR records":
+            ref = starters.get("2.5", ref)
         if not ref:
             ref = PolicyReference(id="unmatched", policy="Built-in check", section=title, owner="ComplyLens",
                                   text="No matching policy clause. Review this general risk manually.")
         confidence = 1.0 if secret else min(0.98, 0.82 + ref.score * 0.3)
+        if starter_section(ref) == "2.5" and title == "Confidential HR records":
+            confidence = max(confidence, .95)
         if confidence >= threshold:
             add(sentence, ref, severity, confidence, why, rewrite)
 
     # Tone is advisory and must not displace higher-risk checks at the report limit.
     for sentence in dict.fromkeys(sentences):
+        if len(violations) >= 100:
+            limited = True
+            break
         highlights, suggestion = conduct_suggestion(sentence)
         if highlights:
-            add(sentence, CONDUCT, "medium", 1.0,
+            add(sentence, starters.get("2.4", CONDUCT), "medium", 1.0,
                 "This wording may sound insulting or disrespectful. Consider a more professional alternative.",
                 suggestion, highlights)
 

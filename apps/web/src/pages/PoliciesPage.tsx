@@ -20,6 +20,7 @@ export function PoliciesPage() {
   );
 
   const policyVersions = policyVersionsData as PolicyReference[];
+  const starterCount = policyVersions.filter(p => p.owner === "Baseline" && !p.createdAt).length;
   const [policySearch, setPolicySearch] = useState("");
   const enabledPolicies = policyVersions.filter((policy) => policy.enabled !== false).length;
   const filteredPolicies = useMemo(() => {
@@ -113,16 +114,21 @@ export function PoliciesPage() {
             {notice && <NoticeBox notice={notice} onClose={() => setNotice(null)} />}
             <div>
               <section className="policy-main-column">
+                {starterCount > 0 && <p className="starter-note">
+                  <strong>{starterCount} starter {starterCount === 1 ? "policy" : "policies"}</strong> included with this workspace.
+                  Enabled clauses support retrieval and targeted checks. Review them against your own rules.
+                  Disabling a policy removes its clauses. Basic safety and language checks stay on.
+                </p>}
                 <div className="policy-summary-strip">
                   <div>
                     <span className="summary-label"><Layers3 size={14} /> Policy library</span>
                     <strong>{policyVersions.length}</strong>
-                    <small>Uploaded policy files ready for scans</small>
+                    <small>Starter and uploaded policies</small>
                   </div>
                   <div>
                     <span className="summary-label"><BadgeCheck size={14} /> Enabled policies</span>
                     <strong>{enabledPolicies}</strong>
-                    <small>Visible files in the policy library</small>
+                    <small>Included in retrieval</small>
                   </div>
                   <div>
                     <span className="summary-label"><Sparkles size={14} /> Policy owners</span>
@@ -176,7 +182,7 @@ export function PoliciesPage() {
                     {filteredPolicies.map((policy) => (
                       <article className={`policy-card ${policy.enabled === false ? "disabled" : ""}`} key={policy.id}>
                         <div className="policy-card-topline">
-                          <span className="policy-owner-chip">{policy.owner}</span>
+                          <span className="policy-owner-chip">{policy.owner === "Baseline" && !policy.createdAt ? "Starter policy" : policy.owner}</span>
                           <span className={`policy-status-pill ${policy.enabled === false ? "is-disabled" : "is-enabled"}`}>
                             {policy.enabled === false ? "Disabled" : "Enabled"}
                           </span>
@@ -184,7 +190,7 @@ export function PoliciesPage() {
                         <div className="policy-card-body">
                           <div>
                             <strong>{policy.policy}</strong>
-                            <small>{policy.section} · v{policy.version ?? 1}</small>
+                            <small>Version {policy.version ?? 1}</small>
                           </div>
                           <p className="muted">{policy.department ?? "All"} departments · {policy.enabled ? "Included in checks" : "Excluded from checks"}</p>
                         </div>

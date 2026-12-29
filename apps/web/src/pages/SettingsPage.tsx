@@ -1,21 +1,22 @@
 import { FormEvent, useState } from "react";
 import useSWR from "swr";
-import { Bell, Gauge, Palette, ShieldCheck, SlidersHorizontal, UserPlus, UsersRound } from "lucide-react";
+import { Building2, Mail, Palette, SlidersHorizontal, UsersRound } from "lucide-react";
+import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../auth/useAuth";
 import { sendEmailVerification } from "firebase/auth";
 
 import { connectGmail, disconnectGmail, inviteEmployee, listEmployees, saveCompanySettings, updateEmployeeStatus } from "../api/complianceApi";
 import { NoticeBox } from "../components/common/NoticeBox";
-import { PanelTitle } from "../components/common/PanelTitle";
 import { WorkspaceShell } from "../layouts/WorkspaceShell";
 import { maskEmail } from "../lib/privacy";
 import type { Notice } from "../types";
 import type { Employee } from "@complylens/shared";
 
-const employeePreferences = [
-  { title: "File checks", copy: "PDF, DOCX, email, and typed text scans stay available from Workspace.", icon: ShieldCheck },
-  { title: "History", copy: "Your previous checks are listed in the History tab.", icon: Bell },
-  { title: "Assigned by admin", copy: "Admins manage policy uploads, access, and company rules.", icon: UsersRound }
+const sections = [
+  { key: "workspace", title: "Workspace", icon: Building2 },
+  { key: "gmail", title: "Gmail", icon: Mail },
+  { key: "team", title: "Team access", icon: UsersRound },
+  { key: "appearance", title: "Appearance", icon: Palette }
 ];
 
 type Personalization = {
@@ -40,11 +41,42 @@ function loadPersonalization(): Personalization {
 export function SettingsPage() {
   const { profile, user, refresh } = useAuth();
   const role = profile?.role ?? "employee";
+  const { hash } = useLocation();
+  const tabs = sections.filter(item => role === "admin" || item.key !== "team");
+  const current = tabs.find(item => "#" + item.key === hash)?.key ?? "workspace";
   const [notice, setNotice] = useState<Notice>(null);
   const [saving, setSaving] = useState(false);
   const [personalization, setPersonalization] = useState<Personalization>(() => loadPersonalization());
   const [code, setCode] = useState("");
   const [gmail, setGmail] = useState("");
+  const [busyKey, setBusyKey] = useState(false);
+  const [inviting, setInviting] = useState(false);
+  async function copy(value: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setNotice({ kind: "success", text: label + " copied." });
+    } catch {
+      setNotice({ kind: "error", text: "Select the field and copy it manually." });
+    }
+  }
+
+  async function changeKey(create: boolean) {
+    setBusyKey(true);
+    try {
+      if (create) {
+        setGmail((await connectGmail()).token);
+        setNotice({ kind: "success", text: "Key created. Paste it into the Gmail extension." });
+      } else {
+        await disconnectGmail();
+        setGmail("");
+        setNotice({ kind: "success", text: "Scan key revoked." });
+      }
+    } catch {
+      setNotice({ kind: "error", text: "Could not update the scan key. Try again." });
+    } finally {
+      setBusyKey(false);
+    }
+  }
   const [department, setDepartment] = useState("Sales");
   const { data: employeesData, mutate: mutateEmployees } = useSWR(
     role === "admin" ? "employees" : null,
@@ -102,12 +134,16 @@ export function SettingsPage() {
   }
 
   async function submitInvite() {
+    setInviting(true);
     try {
       const employee = await inviteEmployee({ email: inviteEmail, name: inviteEmail.split("@")[0] || "New employee", department, role: "employee", sendEmail: false });
+      setInviteEmail("");
       await mutateEmployees((items) => [employee, ...(items || [])], { revalidate: false });
       setNotice({ kind: "success", text: `Invite created for ${maskEmail(employee.email)}. ${employee.emailStatus === "sent" ? "Email sent." : "Share the workspace code with this person. No email was sent."}` });
     } catch (error) {
       setNotice({ kind: "error", text: `Could not invite employee. ${error instanceof Error ? error.message.slice(0, 120) : ""}` });
+    } finally {
+      setInviting(false);
     }
   }
 
@@ -120,39 +156,15 @@ export function SettingsPage() {
     }
   }
 
-  const profileForm = (
-    <form className="settings-form" onSubmit={save}>
-      <PanelTitle label={role === "admin" ? "Organization" : "Profile"} title={role === "admin" ? "Company profile" : "Employee account"} />
-      <label>
-        {role === "admin" ? "Organization name" : "Company"}
-        <input readOnly={role !== "admin"} required maxLength={100} defaultValue={profile?.workspaceName ?? (role === "admin" ? "Workspace" : "Employee User")} name="organizationName" />
-      </label>
-      <label>
-        Work email
-        <input readOnly defaultValue={profile?.email ?? "employee@company.com"} name="email" />
-      </label>
-      {role === "admin" && (
-        <>
-          <label>
-            Confidence threshold
-            <input defaultValue={profile?.threshold} max="0.95" min="0.2" name="threshold" step="0.01" type="number" />
-          </label>
-        </>
-      )}
-      {role === "admin" && <button className="primary-action" disabled={saving} type="submit">
-        {saving ? "Saving..." : "Save"}
-      </button>}
-    </form>
-  );
-
   const personalizationPanel = (
-    <section className="settings-form personalization-card">
-      <PanelTitle label="Personalization" title="Workspace preferences" />
+    <section className="preference-panel">
+      <h2>Appearance</h2>
+      <p>These choices are saved in this browser.</p>
       <div className="preference-group">
         <span><Palette size={16} /> Accent color</span>
         <div className="preference-options">
           {(["indigo", "emerald", "amber"] as const).map((accent) => (
-            <button className={personalization.accent === accent ? "active" : ""} key={accent} onClick={() => updatePersonalization({ accent })} type="button">
+            <button aria-pressed={personalization.accent === accent} className={personalization.accent === accent ? "active" : ""} key={accent} onClick={() => updatePersonalization({ accent })} type="button">
               <i className={`accent-dot accent-${accent}`} />
               {accent}
             </button>
@@ -163,7 +175,7 @@ export function SettingsPage() {
         <span><SlidersHorizontal size={16} /> Layout density</span>
         <div className="preference-options">
           {(["comfortable", "compact"] as const).map((density) => (
-            <button className={personalization.density === density ? "active" : ""} key={density} onClick={() => updatePersonalization({ density })} type="button">
+            <button aria-pressed={personalization.density === density} className={personalization.density === density ? "active" : ""} key={density} onClick={() => updatePersonalization({ density })} type="button">
               {density}
             </button>
           ))}
@@ -175,117 +187,111 @@ export function SettingsPage() {
   return (
     <WorkspaceShell role={role}>
       <section className="page-panel settings-page">
-        <div className="workspace-command-bar compact-command-bar">
-          <div>
-            <h1>Settings</h1>
-            <p>Manage your workspace, Gmail connection and preferences.</p>
-          </div>
-          <div className="workspace-command-status">
-            <span><Gauge size={15} /> Threshold {profile?.threshold}</span>
-            <span><ShieldCheck size={15} /> Human review active</span>
-          </div>
+        <div className="workspace-command-bar">
+          <h1>Settings</h1>
         </div>
+        <nav aria-label="Settings sections" className="settings-tabs">
+          {tabs.map(({ key, title, icon: Icon }) => (
+            <Link key={key} to={"#" + key} aria-current={current === key ? "page" : undefined} onClick={() => setNotice(null)}>
+              <Icon size={16} />{title}
+            </Link>
+          ))}
+        </nav>
         {notice && <NoticeBox notice={notice} onClose={() => setNotice(null)} />}
 
-        <div className="connection-grid">
-          <section className="ops-card settings-form">
-            <PanelTitle label="Membership" title="Switch workspace" />
-            {role === "admin" && <label>Workspace code for invited users
-              <input readOnly onFocus={e => e.target.select()} value={profile?.workspaceId || ""} />
-            </label>}
-            <label>Join with an invitation
-              <input value={code} onChange={e => setCode(e.target.value)} placeholder="Paste the company workspace code" />
-            </label>
-            {user && !user.emailVerified && <button type="button" onClick={async () => {
+        <div hidden={current !== "workspace"}>
+          <form className="preference-panel" onSubmit={save}>
+            <h2>{role === "admin" ? "Company profile" : "My account"}</h2>
+            <div className="settings-fields">
+              <label>Organization name
+                <input readOnly={role !== "admin"} required maxLength={100} defaultValue={profile?.workspaceName} name="organizationName" />
+              </label>
+              <label>Work email<input readOnly value={profile?.email ?? ""} /></label>
+            </div>
+            {role === "admin" && <>
+              <label className="threshold-field">Confidence threshold
+                <input required defaultValue={profile?.threshold} max="0.95" min="0.2" name="threshold" step="0.01" type="number" />
+              </label>
+              <p>Lower values show more potential issues. The range is 0.20 to 0.95.</p>
+              <button className="primary-action" disabled={saving} type="submit">{saving ? "Saving…" : "Save changes"}</button>
+            </>}
+          </form>
+          <section className="preference-panel">
+            <h2>Switch workspace</h2>
+            <p>Use a code from your administrator with a verified email. Switching disconnects Gmail.</p>
+            <form className="settings-row" onSubmit={e => {e.preventDefault(); void switchWorkspace(code);}}>
+              <label>Workspace code
+                <input required value={code} onChange={e => setCode(e.target.value)} placeholder="Enter invitation code" />
+              </label>
+              <button className="secondary-action-button" disabled={!code.trim()}>Join workspace</button>
+            </form>
+            {user && !user.emailVerified && <button className="settings-link" type="button" onClick={async () => {
               try {
                 await sendEmailVerification(user);
                 setNotice({kind:"success",text:"Check your email, verify it and sign in again."});
               } catch { setNotice({kind:"error",text:"Verification email unavailable. Try again later."}); }
             }}>Send verification email</button>}
-            <button className="primary-action" disabled={!code.trim()} onClick={() => void switchWorkspace(code)}>Join workspace</button>
-            <button className="ghost-button" onClick={() => void switchWorkspace("")}>Return to my private workspace</button>
-          </section>
-          <section className="ops-card settings-form">
-            <PanelTitle label="Gmail" title="Connect Chrome" />
-            <p>Extract the <a href="/complylens-extension.zip" download>extension ZIP</a>. In chrome://extensions enable Developer mode, choose Load unpacked and select the extracted folder. Reload Gmail.</p>
-            <p>Paste the scan key in the extension popup. It expires within an hour or when the server restarts. Only use sample drafts in the free preview.</p>
-            <button className="primary-action" onClick={async () => {
-              try { setGmail((await connectGmail()).token); }
-              catch { setNotice({kind:"error",text:"Could not create a scan key."}); }
-            }}>Create scan key</button>
-            {gmail && <input aria-label="Gmail scan key" type="password" readOnly value={gmail} onFocus={e => e.target.select()} />}
-            {gmail && <button onClick={() => void navigator.clipboard.writeText(gmail).then(() => setNotice({kind:"success",text:"Scan key copied."}), () => setNotice({kind:"error", text:"Select the key and copy it manually."}))}>Copy scan key</button>}
-            <button className="ghost-button" onClick={async () => {
-              try { await disconnectGmail(); setGmail(""); setNotice({kind:"success",text:"Scan key revoked."}); }
-              catch { setNotice({kind:"error",text:"Could not revoke scan key."}); }
-            }}>Revoke scan key</button>
+            {role === "employee" && <button className="settings-link" onClick={() => void switchWorkspace("")}>Return to my private workspace</button>}
           </section>
         </div>
-        {role === "employee" ? (
-          <div className="employee-settings-layout">
-            <div className="employee-settings-top">
-              {profileForm}
-              {personalizationPanel}
-            </div>
-            <aside className="settings-side employee-settings-cards">
-              {employeePreferences.map(({ title, copy, icon: Icon }) => (
-                <article key={title}>
-                  <Icon size={18} />
-                  <div>
-                    <strong>{title}</strong>
-                    <span>{copy}</span>
-                  </div>
-                </article>
-              ))}
-            </aside>
-          </div>
-        ) : (
-          <div className="settings-grid settings-grid--wide">
-            <div className="profile-settings-stack">
-              {profileForm}
-              {personalizationPanel}
-            </div>
-          {role === "admin" ? (
-            <div className="admin-control-stack">
-              <section className="ops-card">
-                <PanelTitle label="Team access" title="Assign employee login" />
-                <div className="employee-invite-row">
-                  <UserPlus size={18} />
-                  <div>
-                    <strong>Authorize a verified email</strong>
-                    <select aria-label="Department" value={department} onChange={e => setDepartment(e.target.value)}>
-                      {["General","Sales","Legal","Finance","Security","HR"].map(d => <option key={d}>{d}</option>)}
-                    </select>
-                    <input aria-label="Employee invite email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} />
-                  </div>
-                  <button onClick={() => void submitInvite()} type="button">Authorize</button>
-                </div>
-                <div className="employee-table">
-                  {employees.map((employee) => (
-                    <article key={employee.id}>
-                      <div>
-                        <strong>{employee.name}</strong>
-                        <span>{maskEmail(employee.email)}</span>
-                      </div>
-                      <span>{employee.department}</span>
-                      <div className="employee-access-cell">
-                        <small>{employee.emailStatus === "sent" ? "Email sent" : "Invitation created securely"}</small>
-                        <span>Invite details are not shown in the admin list.</span>
-                      </div>
-                      <select value={employee.status} onChange={(event) => void changeEmployeeStatus(employee, event.target.value as Employee["status"])}>
-                        <option value="invited">Invited</option>
-                        <option value="active">Active</option>
-                        <option value="disabled">Disabled</option>
-                      </select>
-                    </article>
-                  ))}
-                </div>
-              </section>
 
+        <div hidden={current !== "gmail"}>
+          <section className="preference-panel">
+            <h2>Gmail extension</h2>
+            <ol className="setup-list">
+              <li><a href="/complylens-extension.zip" download>Download the extension</a> and extract the ZIP.</li>
+              <li>In <code>chrome://extensions</code>, enable Developer mode, choose <strong>Load unpacked</strong> and select the extracted folder.</li>
+              <li>Reload Gmail. Paste a new scan key into the ComplyLens popup and choose <strong>Save key</strong>.</li>
+            </ol>
+            <div className="key-controls">
+              <button className="primary-action" disabled={busyKey} onClick={() => void changeKey(true)}>Create scan key</button>
+              <button className="secondary-action-button" disabled={busyKey} onClick={() => void changeKey(false)}>Revoke scan key</button>
             </div>
-          ) : null}
-          </div>
-        )}
+            {gmail && <div className="settings-row">
+              <label>Gmail scan key<input type="password" autoComplete="off" readOnly value={gmail} onFocus={e => e.target.select()} /></label>
+              <button className="secondary-action-button" onClick={() => void copy(gmail, "Scan key")}>Copy scan key</button>
+            </div>}
+            <p>Creating a key replaces your previous key. It expires within an hour or on server restart.</p>
+          </section>
+          <section className="preference-panel">
+            <h2>What gets saved</h2>
+            <p>Checks send the subject and body to this workspace for analysis. Live previews are temporary. Manual scans and rescans after a rewrite save a summary without the draft text.</p>
+            <Link to={role === "admin" ? "/audit" : "/history"}>{role === "admin" ? "View audit trail" : "View my history"}</Link>
+          </section>
+        </div>
+
+        {role === "admin" && <div hidden={current !== "team"}>
+          <section className="preference-panel">
+            <h2>Team access</h2>
+            <p>Authorize an email address, then share the workspace code privately. No invitation email is sent.</p>
+            <form className="settings-row" onSubmit={e => {e.preventDefault(); void submitInvite();}}>
+              <label>Employee email<input required type="email" value={inviteEmail} onChange={e => setInviteEmail(e.target.value)} placeholder="name@company.com" /></label>
+              <label className="department-choice">Department
+                <select value={department} onChange={e => setDepartment(e.target.value)}>
+                  {["General","Sales","Legal","Finance","Security","HR"].map(d => <option key={d}>{d}</option>)}
+                </select>
+              </label>
+              <button className="primary-action" disabled={inviting || !inviteEmail.trim()}>Authorize</button>
+            </form>
+            <div className="settings-row">
+              <label>Workspace code for invited users<input readOnly onFocus={e => e.target.select()} value={profile?.workspaceId ?? ""} /></label>
+              <button className="secondary-action-button" onClick={() => void copy(profile?.workspaceId ?? "", "Workspace code")}>Copy code</button>
+            </div>
+          </section>
+          <section className="preference-panel">
+            <h2>Members</h2>
+            {!employees.length && <p>No employees have been invited yet.</p>}
+            {employees.map(employee => (
+              <div key={employee.id} className="settings-row member-line">
+                <div><strong>{employee.name}</strong><p>{employee.department} · {maskEmail(employee.email)}</p></div>
+                <select aria-label={"Access for " + employee.name} value={employee.status} onChange={e => void changeEmployeeStatus(employee, e.target.value as Employee["status"])}>
+                  <option value="invited">Invited</option><option value="active">Active</option><option value="disabled">Disabled</option>
+                </select>
+              </div>
+            ))}
+          </section>
+        </div>}
+        {current === "appearance" && personalizationPanel}
       </section>
     </WorkspaceShell>
   );

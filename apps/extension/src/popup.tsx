@@ -29,13 +29,13 @@ function Popup() {
   }
   return <main className="scan-popup">
     <h2>ComplyLens · Gmail</h2>
-    <p>Get a temporary scan key in <a target="_blank" rel="noreferrer" href="https://capgemini-buildathon.web.app/settings">Settings</a>. It stays in this browser session.</p>
+    <p>Get a temporary scan key in <a target="_blank" rel="noreferrer" href="https://capgemini-buildathon.web.app/settings#gmail">Settings</a>. It stays in this browser session.</p>
     <input type="password" value={key} onChange={e => setKey(e.target.value.trim())} placeholder="Paste scan key" aria-label="Scan key" />
     <button disabled={busy || !/^clx_[\w-]{43}$/.test(key)} onClick={() => run(async () => {
       await chrome.storage.session.set({token:key,live:false});
       setKey(""); setNotice("Key saved. Open a Gmail draft and scan to verify.");
     })}>Save key</button>
-    <p>Checking sends the subject and body to ComplyLens. Use sample drafts only. Sending remains under your control.</p>
+    <p>Checks send the subject and body to ComplyLens. Use sample drafts only. Manual scans and rescans after a rewrite save a summary. Live previews are temporary.</p>
     <button disabled={busy} onClick={() => run(scan)}>Scan current draft</button>
     <button disabled={busy} onClick={() => run(async () => {
       if (!(await chrome.storage.session.get("token")).token) throw new Error("Save a key first.");

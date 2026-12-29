@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Activity, CheckCircle2, Download, FileText, GitBranch, ShieldCheck } from "lucide-react";
+import { Activity, CheckCircle2, Download, FileText, RefreshCw, ShieldCheck } from "lucide-react";
 import useSWR from "swr";
 import { useAuth } from "../auth/useAuth";
 import { PanelTitle } from "../components/common/PanelTitle";
@@ -16,12 +16,13 @@ export function ActivityPage() {
   const role = profile?.role ?? "employee";
   const [error, setError] = useState("");
   const [filter, setFilter] = useState<"all" | "open" | "reviewed">("all");
+  const [gmailOnly, setGmailOnly] = useState(false);
   const [department, setDepartment] = useState("All");
 
-  const { error: auditError, data: auditEventsData, mutate: mutateAuditEvents, isLoading: loadingAudits } = useSWR(
+  const { error: auditError, data: auditEventsData, mutate: mutateAuditEvents, isLoading: loadingAudits, isValidating } = useSWR(
     role === "admin" ? ["auditEvents", department] : null,
     () => listAuditEvents(department),
-    { fallbackData: [] }
+    { fallbackData: [], refreshInterval: 15000 }
   );
 
   const { error: sessionError, data: savedSessionsData, isLoading: loadingSessions } = useSWR(
@@ -34,13 +35,16 @@ export function ActivityPage() {
   const savedSessions = savedSessionsData as SavedSession[];
 
   const visibleAuditEvents = useMemo(
-    () => auditEvents.filter((event) => filter === "all" || event.status === filter),
-    [auditEvents, filter]
+    () => auditEvents.filter(event =>
+      (!gmailOnly || (event.eventType === "scan" && event.owner === "Gmail extension"))
+        && (filter === "all" || event.status === filter)),
+    [auditEvents, filter, gmailOnly]
   );
 
   const isLoading = role === "admin" ? loadingAudits : loadingSessions;
 
   async function markReviewed(id: string) {
+    setError("");
     try {
       const updated = await markAuditEventReviewed(id);
       await mutateAuditEvents((events) => events?.map((event) => event.id === id ? updated : event), { revalidate: false });
@@ -51,9 +55,9 @@ export function ActivityPage() {
 
   function exportAudit() {
     const csv = [
-      "title,detail,owner,status,time",
-      ...visibleAuditEvents.map(event => [event.title, event.detail, event.owner, event.status, event.time]
-        .map(value => '"' + maskSensitiveText(value).replace(/^\s*[=+@-]/, m => "'" + m).replace(/"/g, '""') + '"').join(","))
+      "title,detail,source,department,status,time",
+      ...visibleAuditEvents.map(event => [event.title, event.detail, event.owner, event.department, event.status, event.time]
+        .map(value => '"' + (value === event.time ? value : maskSensitiveText(value)).replace(/^\s*[=+@-]/, m => "'" + m).replace(/"/g, '""') + '"').join(","))
     ].join("\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
     const anchor = document.createElement("a");
@@ -71,9 +75,14 @@ export function ActivityPage() {
             <h1>{role === "admin" ? "Audit Trail" : "Session History"}</h1>
             <p>{role === "admin" ? "Review decisions and export workspace activity." : "See your previous compliance checks and what happened in each one."}</p>
           </div>
-          <div className="workspace-command-status">
-            <span><GitBranch size={15} /> {role === "admin" ? `${visibleAuditEvents.length} events shown` : `${savedSessions.length} saved checks`}</span>
-          </div>
+          {role === "admin" && <div className="scan-actions">
+            <button className="secondary-action-button" disabled={isValidating} onClick={() => void mutateAuditEvents()} type="button">
+              <RefreshCw size={15} /> Refresh
+            </button>
+            <button className="secondary-action-button" disabled={!visibleAuditEvents.length} onClick={exportAudit} type="button">
+              <Download size={15} /> Export CSV
+            </button>
+          </div>}
         </div>
 
         {(error || auditError || sessionError) && <p role="alert">{error || "Could not load activity."}</p>}
@@ -112,63 +121,46 @@ export function ActivityPage() {
             </section>
           </div>
         ) : (
-          <div className="audit-workspace">
-            <section className="ops-card audit-control-card">
-
-              <div className="audit-filter-row">
-                {(["all", "open", "reviewed"] as const).map((item) => (
-                  <button className={filter === item ? "active" : ""} key={item} onClick={() => setFilter(item)} type="button">
-                    {item}
-                  </button>
-                ))}
+          <section className="audit-log">
+            <div className="log-toolbar">
+              <div className="log-switch" role="group" aria-label="Review status">
+                {(["all", "open", "reviewed"] as const).map(item =>
+                  <button aria-pressed={filter === item} key={item} onClick={() => setFilter(item)}>{item}</button>)}
               </div>
-              <label className="audit-department-filter">
-                Department
-                <select value={department} onChange={(event) => setDepartment(event.target.value)}>
-                  {departments.map((item) => <option key={item} value={item}>{item}</option>)}
-                </select>
-              </label>
-              <button className="secondary-action-button audit-export-button" onClick={exportAudit} type="button">
-                <Download size={15} />
-                Export CSV
-              </button>
-              <div className="insight-list">
-                <div><ShieldCheck size={16} />{visibleAuditEvents.filter((event) => event.status === "open").length} open items awaiting review</div>
+              <div className="log-filters">
+                <label>Source
+                  <select value={gmailOnly ? "gmail" : "all"} onChange={e => setGmailOnly(e.target.value === "gmail")}>
+                    <option value="all">All activity</option><option value="gmail">Gmail</option>
+                  </select>
+                </label>
+                <label>Department
+                  <select value={department} onChange={e => setDepartment(e.target.value)}>
+                    {departments.map(item => <option key={item}>{item}</option>)}
+                  </select>
+                </label>
               </div>
-            </section>
-
-            <section className="ops-card wide">
-              <h2>Activity</h2>
-              <div className="activity-feed audit-feed">
-                {visibleAuditEvents.length ? visibleAuditEvents.map((activity) => (
-                  <article className={`activity-item tone-${activity.tone}`} key={activity.id}>
-                    <Activity size={16} />
-                    <div>
-                      <strong>{activity.title}</strong>
-                      <span>{activity.detail}</span>
-                      <small>{activity.owner} · {activity.status}</small>
-                    </div>
-                    <div className="audit-actions">
-                      <time dateTime={activity.time}>{new Date(activity.time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
-                      {activity.status === "open" && (
-                        <button onClick={() => void markReviewed(activity.id)} type="button">
-                          Mark reviewed
-                        </button>
-                      )}
-                    </div>
-                  </article>
-                )) : (
-                  <article className="activity-item tone-good">
-                    <Activity size={16} />
-                    <div>
-                      <strong>No audit events yet</strong>
-                      <span>Change filters or run a check to see activity.</span>
-                    </div>
-                  </article>
-                )}
-              </div>
-            </section>
-          </div>
+            </div>
+            <div className="log-caption">
+              <span role="status">{isLoading ? "Loading activity…" : visibleAuditEvents.length + " shown · " + visibleAuditEvents.filter(event => event.status === "open").length + " open"}</span>
+              <span>{gmailOnly ? "Saved scans only · Live previews excluded" : "Latest 100 events per selection"}</span>
+            </div>
+            {visibleAuditEvents.map(activity => (
+              <article className="log-entry" key={activity.id}>
+                <div className="log-description">
+                  <strong>{activity.title}</strong>
+                  <p>{activity.detail}</p>
+                  <small>{activity.owner} · {activity.department}</small>
+                </div>
+                <time dateTime={activity.time}>{new Date(activity.time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
+                <span className="log-status" data-state={activity.status}>{activity.status}</span>
+                {activity.status === "open" &&
+                  <button type="button" onClick={() => void markReviewed(activity.id)}>Mark reviewed</button>}
+              </article>
+            ))}
+            {!isLoading && !auditError && !visibleAuditEvents.length && <p className="log-empty">
+              {gmailOnly ? "No saved Gmail scans match these filters. Run a manual scan with a key from this workspace." : "No activity matches these filters."}
+            </p>}
+          </section>
         )}
       </section>
     </WorkspaceShell>

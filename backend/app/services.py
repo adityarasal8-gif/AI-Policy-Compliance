@@ -128,19 +128,19 @@ class ComplianceService:
 
 
 
-    def analyze(self, payload: AnalyzeRequest, employee_id: str | None = None) -> ComplianceReport:
+    def analyze(self, payload: AnalyzeRequest, employee_id: str | None = None, *, gmail: bool = False) -> ComplianceReport:
         report = analyze_text(payload.text, self.policy_store, self.settings.threshold,
                               department=payload.department, preview=payload.preview)
         if not payload.preview:
-            self.save_session(payload, report, employee_id=employee_id)
+            self.save_session(payload, report, employee_id=employee_id, gmail=gmail)
         return report
 
-    def save_session(self, payload: AnalyzeRequest, report: ComplianceReport, employee_id: str | None = None) -> SavedSession:
+    def save_session(self, payload: AnalyzeRequest, report: ComplianceReport, employee_id: str | None = None, *, gmail: bool = False) -> SavedSession:
         stored_report = _sanitize_report(report)
         session = SavedSession(
             id=f"sess-{uuid.uuid4().hex[:10]}",
             employeeId=employee_id,
-            documentName="Gmail draft" if payload.documentName == "gmail-draft" else "Private document",
+            documentName="Gmail draft" if gmail else "Private document",
             department=payload.department,
             team=payload.team,
             score=report.score,
@@ -151,9 +151,9 @@ class ComplianceService:
         )
         self.storage.insert_session(session)
         self.add_audit_event(
-            title="Document analyzed",
-            detail=f"{report.flaggedSections} issue{'' if report.flaggedSections == 1 else 's'} found, score {report.score}.",
-            owner="ComplyLens",
+            title="Gmail draft analyzed" if gmail else "Document analyzed",
+            detail=f"{report.status.capitalize()} · {report.flaggedSections} issue{'' if report.flaggedSections == 1 else 's'} found, score {report.score}.",
+            owner="Gmail extension" if gmail else "ComplyLens",
             event_type="scan",
             department=payload.department,
             employee_id=employee_id,

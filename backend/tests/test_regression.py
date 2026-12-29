@@ -39,6 +39,18 @@ def test_conduct_highlights_original_terms_and_preserves_context():
 
 
 @pytest.mark.parametrize(("draft", "suggestion"), [
+    ("get your shit together", "Let’s agree on priorities and get back on track."),
+    ("Get this fucking thing done by Friday!", "Please complete this task by Friday."),
+    ("do this shit immediately", "Please complete this task right away."),
+    ("This shit needs to be done by 5pm", "Please complete this task by 5pm."),
+    ("don't get this shit done now", "Please do not complete this task right away."),
+    ("why the hell is this shit still not done?", "Could you explain what is delaying this task?"),
+    ("get this shit done immediately", "Please complete this task right away."),
+    ("I need this damn invoice sent to Maya by 4 PM!", "Please send this invoice to Maya by 4 PM."),
+    ("Could you get the f**king deck finished by Thursday?", "Could you please finish the deck by Thursday?"),
+    ("Alex, get this sh!t fixed now!", "Alex, please fix this issue right away."),
+    ("Send the damn budget to Priya before noon.", "Please send the budget to Priya before noon."),
+    ("Please don't send the damn proposal.", "Please don't send the proposal."),
     ("Bullshit!", "Let’s take another look at this!"),
     ("This is complete bullsh!t.", "I have concerns about this."),
     ("The proposal is crap.", "The proposal is worth revisiting."),
@@ -48,11 +60,11 @@ def test_conduct_highlights_original_terms_and_preserves_context():
     ("You stupid idiot.", "I disagree with your approach."),
     ("You fucked up.", "You made a mistake."),
     ("Why are you so stupid?", "Could you explain your reasoning?"),
-    ("Finish this by Monday, idiot.", "Finish this by Monday."),
+    ("Finish this by Monday, idiot.", "Please finish this by Monday."),
     ("She is an idiot.", "I disagree with her approach."),
     ("I don't give a shit about this.", "I would prefer to deprioritize this."),
     ("I fucked up.", "I made a mistake."),
-    ("Fix this shit by Friday.", "Fix this issue by Friday."),
+    ("Fix this shit by Friday.", "Please fix this issue by Friday."),
     ("Shut up.", "Please let me finish."),
     ("WTF?", "What happened?"),
     ("You're such an asshole.", "I disagree with your approach."),
@@ -95,7 +107,7 @@ def test_foul_language_api_paths(monkeypatch):
     assert upload.json()["report"]["status"] == "review"
     summary = client.get("/reports/summary?role=admin", headers=headers).json()
     assert sum(summary["trend"]) == 2 and len(summary["trendDates"]) == len(summary["trend"])
-    assert "Review built-in findings" in [item["label"] for item in summary["actionPlan"]]
+    assert "Review Hr Ethics Policy" in [item["label"] for item in summary["actionPlan"]]
     assert "moron" not in client.get("/sessions", headers=headers).text
 
 
