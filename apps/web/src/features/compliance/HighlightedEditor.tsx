@@ -43,7 +43,8 @@ export function HighlightedEditor({
               return <p key={`${index}-${paragraph.slice(0, 20)}`}>{paragraph}</p>;
             }
 
-            const sortedViolations = [...paragraphViolations].sort((a, b) => b.quote.length - a.quote.length);
+            const sortedViolations = [...paragraphViolations].sort((a, b) =>
+              Number(!!b.highlights?.length) - Number(!!a.highlights?.length) || b.quote.length - a.quote.length);
             
             type Chunk = { text: string; violation?: Violation };
             let chunks: Chunk[] = [{ text: paragraph }];
@@ -63,7 +64,15 @@ export function HighlightedEditor({
                   newChunks.push(chunk);
                 } else {
                   parts.forEach((part, i) => {
-                    if (i % 2 === 1) {
+                    if (i % 2 === 1 && violation.highlights?.length) {
+                      let cursor = 0;
+                      for (const [start, end] of violation.highlights) {
+                        if (start > cursor) newChunks.push({text: part.slice(cursor, start)});
+                        newChunks.push({text: part.slice(start, end), violation});
+                        cursor = end;
+                      }
+                      if (cursor < part.length) newChunks.push({text: part.slice(cursor)});
+                    } else if (i % 2 === 1) {
                       newChunks.push({ text: part, violation });
                     } else if (part) {
                       newChunks.push({ text: part });

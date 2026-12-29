@@ -26,6 +26,8 @@ class Violation(BaseModel):
     severity: Severity
     confidence: float = Field(ge=0, le=1)
     quote: str
+    # UTF-16 ranges within quote. The full quote remains the rewrite target.
+    highlights: list[tuple[int, int]] = Field(default_factory=list)
     policyName: str
     policySection: str
     violatedPolicy: str | None = Field(default=None, description="Exact company policy document and section or clause that was violated.")

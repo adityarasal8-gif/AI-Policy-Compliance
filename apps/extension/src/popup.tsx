@@ -53,7 +53,9 @@ function Popup() {
       <strong>{report.status} · {report.score}%</strong>
       <p>{report.summary}</p>
       {report.violations.map(v => <article key={v.id}>
-        <strong>{v.policySection}</strong><p>{v.explanation}</p><p>{v.rewrite}</p>
+        <strong>{v.policySection}</strong>
+        {v.highlights?.map(([start,end]) => <mark key={start}> {v.quote.slice(start,end)} </mark>)}
+        <p>{v.explanation}</p><strong>Suggested rewrite</strong><p>{v.rewrite}</p>
         <button disabled={busy} onClick={() => run(async () => {
           const result = await message("applyCurrentRewrite",{id:v.id});
           if (!result?.ok) throw new Error("Draft changed or formatted. Rescan or edit manually.");

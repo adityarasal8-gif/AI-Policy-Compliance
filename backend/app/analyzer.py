@@ -50,12 +50,92 @@ FOUL_LANGUAGE = re.compile(
 CONDUCT = PolicyReference(
     id="unmatched", policy="Built-in check", section="Foul language",
     owner="ComplyLens", text="Keep workplace communication respectful. Avoid profanity and personal insults.")
-CONDUCT_REWRITE = "Let’s discuss the issue and agree on a constructive next step."
+INVISIBLE = re.compile(r"[\u200b-\u200d\ufeff]")
 
 
 def has_foul_language(text: str) -> bool:
     normalized = unicodedata.normalize("NFKC", text)
-    return bool(FOUL_LANGUAGE.search(re.sub(r"[\u200b-\u200d\ufeff]", "", normalized)))
+    return bool(FOUL_LANGUAGE.search(INVISIBLE.sub("", normalized)))
+
+
+def conduct_suggestion(sentence: str) -> tuple[list[tuple[int, int]], str]:
+    """Locate the original spelling, even after invisible letters or Unicode expansion."""
+    if not has_foul_language(sentence):
+        return [], sentence
+    normalized, source, offsets = [], [], [0]
+    for index, char in enumerate(sentence):
+        part = INVISIBLE.sub("", unicodedata.normalize("NFKC", char))
+        normalized.append(part)
+        source.extend([index] * len(part))
+        offsets.append(offsets[-1] + (2 if ord(char) > 0xffff else 1))
+
+    spans, pieces = [], []
+    cursor = 0
+    pending = ""
+    for match in FOUL_LANGUAGE.finditer("".join(normalized)):
+        start, end = source[match.start()], source[match.end()-1] + 1
+        spans.append((offsets[start], offsets[end]))
+        before, after = pending + sentence[cursor:start], sentence[end:]
+        pending = ""
+        word = match.group().casefold()
+        direct = re.search(r"\byou(?: are|['’]re) (?:such )?(?:an? )?$", before, re.I)
+        command = re.search(r"\bstop being (?:an? )?$", before, re.I)
+        question = re.search(r"\b(why|where|when|how|who|what) the $", before, re.I)
+        addressing = re.match(r" +(off|you)\b", after, re.I)
+        if question:
+            before = before[:question.start()]
+            replacement = question[1]
+        elif word in {"damn", "damned"} or word.endswith(("ing", "in")):
+            if after.startswith(" "):
+                # Drop an intensifier while retaining the context for a following insult.
+                pending = before
+                cursor = end + 1
+                continue
+            replacement = "unfortunately" if after.startswith(",") else "this is frustrating"
+        elif command:
+            before = before[:command.start()]
+            replacement = "please reconsider your approach"
+        elif direct and (not re.match(r"\s+\w", after) or re.match(r" (?:for|if|and|but)\b", after, re.I)):
+            before = before[:direct.start()]
+            replacement = "I disagree with your approach"
+        elif before.casefold() == "you " and not after.startswith(" "):
+            before = ""
+            replacement = "I disagree with your approach"
+        elif word.startswith("what "):
+            replacement = "what"
+        elif word.startswith("shut ") or word == "stfu":
+            replacement = "please let me finish"
+        elif word.startswith("pissed"):
+            replacement = "frustrated"
+        elif word.startswith(("go to ", "screw ", "piss ")):
+            replacement = "please give me some space"
+        elif word.startswith("f") and addressing:
+            end += len(addressing.group())
+            replacement = "please give me some space"
+        elif word.startswith("f") and not before:
+            replacement = "I have concerns about" if after.startswith(" ") else "this is frustrating"
+        elif word == "wtf":
+            replacement = "what" if after.startswith(" ") else "what happened"
+        elif word in {"stupid", "crappy", "shitty"}:
+            replacement = "poor" if re.match(r"\s+\w", after) else "unhelpful"
+        elif re.search(r"\b(?:this|that|the|your|my|their|our) $", before, re.I):
+            replacement = "problem" if not after.startswith(" ") else "difficult"
+        elif word.endswith(("shit", "crap")) and re.match(r" +\w", after):
+            replacement = "questionable"
+        elif re.search(r"\b(?:a|an|the) $", before, re.I):
+            before = re.sub(r"\ban $", "a ", before, flags=re.I)
+            replacement = "person I disagree with"
+        else:
+            replacement = "unacceptable"
+        if not pieces and not before:
+            replacement = replacement[:1].upper() + replacement[1:]
+        pieces.extend((before, replacement))
+        cursor = end
+    pieces.append(pending + sentence[cursor:])
+    result = "".join(pieces)
+    if sentence[:1].isupper():
+        result = result[:1].upper() + result[1:]
+    return spans, SECRET_REWRITE if SECRET.search(sentence) else result
 
 
 class Finding(BaseModel):
@@ -92,7 +172,7 @@ def rewrite_text_for_compliance(text: str, policy_context: str | None = None) ->
     if SECRET.search(text):
         return SECRET_REWRITE
     if has_foul_language(text):
-        return CONDUCT_REWRITE
+        return conduct_suggestion(text)[1]
     for _, pattern, _, _, rewrite in RULES:
         if pattern.search(text):
             return rewrite
@@ -108,7 +188,7 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
     reported = set()
     limited = False
 
-    def add(quote, ref, severity, confidence, why, rewrite):
+    def add(quote, ref, severity, confidence, why, rewrite, highlights=None):
         nonlocal limited
         if len(violations) >= 100:
             limited = True
@@ -124,16 +204,7 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
             id=uuid.uuid4().hex, severity=severity, confidence=confidence, quote=quote,
             policyName=ref.policy, policySection=ref.section, ruleText=ref.text, citation=ref,
             violatedPolicy=f"{ref.policy} v{ref.version} · {ref.section}" if ref.id != "unmatched" else ref.section,
-            explanation=why, rewrite=rewrite))
-
-    # Check first so thresholding, negated instructions and the display cap cannot
-    # turn a draft containing profanity into an allowed result.
-    for sentence in sentences:
-        if has_foul_language(sentence):
-            add(sentence, CONDUCT, "high", 1.0,
-                "Blocked for foul language. Remove profanity or personal insults before sharing.",
-                CONDUCT_REWRITE)
-    conduct_block = bool(violations)
+            explanation=why, rewrite=rewrite, highlights=highlights or []))
 
     # Index explicit prohibitions separately. Shared subject matter alone is not evidence.
     has_policies = False
@@ -183,6 +254,14 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
         if confidence >= threshold:
             add(sentence, ref, severity, confidence, why, rewrite)
 
+    # Tone is advisory and must not displace higher-risk checks at the report limit.
+    for sentence in dict.fromkeys(sentences):
+        highlights, suggestion = conduct_suggestion(sentence)
+        if highlights:
+            add(sentence, CONDUCT, "medium", 1.0,
+                "This wording may sound insulting or disrespectful. Consider a more professional alternative.",
+                suggestion, highlights)
+
     mode = "MiniLM and rules" if store.dense is not None else "Lexical retrieval and rules"
     if not preview and os.getenv("ENABLE_LLM_ANALYSIS", "").lower() == "true":
         mode = "Local screening only (model skipped)"
@@ -207,8 +286,8 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
     incomplete = limited or not has_policies or "only (" in mode or "rejected" in mode
     status = "blocked" if high else "review" if count or incomplete else "ready"
     summary = f"{mode} · {count} findings · {len(refs)} candidate clauses. Review before sharing."
-    if conduct_block:
-        summary = "Blocked for foul language. " + summary
+    if any(v.highlights for v in violations):
+        summary = "Foul language flagged for review. " + summary
     if limited:
         summary += " Showing the first 100 findings. Split the document and check again."
     if not has_policies:

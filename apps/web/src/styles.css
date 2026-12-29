@@ -18,6 +18,7 @@
 
 .live-check:not(:empty) { padding:12px; border-radius:12px; background:#eef2ff; font-size:14px; line-height:1.5; }
 .live-check p, .live-check strong { display:block; margin-top:6px; color:#92400e; }
+.live-check mark, .violation-policy-line mark { display:inline-block; background:#fef3c7; color:#92400e; padding:1px 5px; margin:4px 4px 0 0; border-radius:4px; }
 .policy-card-actions { flex-wrap:wrap; }
 .workspace-main { min-width:0; }
 

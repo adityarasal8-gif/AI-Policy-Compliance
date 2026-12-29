@@ -246,7 +246,14 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
 
   const liveStatus = <div aria-live="polite" className="live-check">
     {checking ? "Checking draft…" : liveError || (live ? live.summary : "")}
-    {live?.violations.slice(0, 3).map(v => <p key={v.id}>{v.severity} · {v.policySection} · {v.explanation}</p>)}
+    {live?.violations.slice(0, 3).map(v => <div key={v.id}>
+      <p>{v.severity} · {v.policySection} · {v.explanation}</p>
+      {!!v.highlights?.length && <>
+        {v.highlights.map(([start,end]) => <mark key={start}>{v.quote.slice(start,end)}</mark>)}
+        <p>Suggested rewrite</p>
+        <div>{v.rewrite}</div>
+      </>}
+    </div>)}
     {stale && <strong>Draft changed. Run Analysis again to update the saved report.</strong>}
   </div>;
 
@@ -480,7 +487,9 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                         </div>
                         <h3>{violation!.policySection}</h3>
                         <div className="violation-policy-line">
-                          <strong>Violated policy</strong>
+                          <strong>{violation!.highlights?.length ? "Flagged wording" : "Violated policy"}</strong>
+                          {violation!.highlights?.map(([start,end]) =>
+                            <mark key={start}>{violation!.quote.slice(start,end)}</mark>)}
                           <span>{violation!.violatedPolicy ?? `${violation!.policyName}, ${violation!.policySection}`}</span>
                         </div>
                         <p>{violation!.explanation}</p>

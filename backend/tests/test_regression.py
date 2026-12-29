@@ -13,15 +13,29 @@ client = TestClient(main.app)
     "Please do not share this sh!t.", "ＦＵＣＫ", "a$$hole", "f\u200buck you",
     "Stop being a bitch.", "F-U-C-K", "This is fucking stupid.",
 ])
-def test_conduct_blocks_without_policies_even_at_maximum_threshold(text):
+def test_conduct_warns_without_policies_even_at_maximum_threshold(text):
     report = analyzer.analyze_text(text, PolicyStore(), threshold=1, preview=True)
-    assert report.status == "blocked" and report.score < 100
-    assert "Blocked for foul language" in report.summary
+    assert report.status == "review" and report.score < 100
+    assert "flagged for review" in report.summary
     finding, = report.violations
-    assert finding.quote == text and finding.severity == "high"
+    assert finding.quote == text and finding.severity == "medium"
+    assert finding.highlights
     assert finding.policyName == "Built-in check" and finding.policySection == "Foul language"
     assert finding.rewrite == analyzer.rewrite_text_for_compliance(text)
     assert not analyzer.has_foul_language(finding.rewrite)
+
+
+def test_conduct_highlights_original_terms_and_preserves_context():
+    text = "📌 Please fix this damn report and this f\u200bucking chart by Friday."
+    finding, = analyzer.analyze_text(text, PolicyStore()).violations
+    encoded = finding.quote.encode("utf-16-le")
+    assert [encoded[2*a:2*b].decode("utf-16-le") for a, b in finding.highlights] == ["damn", "f\u200bucking"]
+    assert finding.rewrite == "📌 Please fix this report and this chart by Friday."
+    assert analyzer.rewrite_text_for_compliance("This is bullshit.") == "This is unacceptable."
+    assert analyzer.rewrite_text_for_compliance("You are an idiot.") == "I disagree with your approach."
+    assert analyzer.rewrite_text_for_compliance("You are a fucking idiot.") == "I disagree with your approach."
+    assert analyzer.rewrite_text_for_compliance("Why the fuck is this late?") == "Why is this late?"
+    assert analyzer.rewrite_text_for_compliance("I'm pissed off.") == "I'm frustrated."
 
 
 def test_conduct_boundaries_and_other_risks():
@@ -31,7 +45,8 @@ def test_conduct_boundaries_and_other_risks():
     assert analyzer.analyze_text(safe, store).status == "ready"
     report = analyzer.analyze_text("Damn, my password is synthetic. We guarantee delivery.", store)
     assert report.status == "blocked"
-    assert {v.severity for v in report.violations} == {"critical", "high", "medium"}
+    assert {v.severity for v in report.violations} == {"critical", "medium"}
+    assert len(report.violations) == 3
     assert report.cleanSections == 0
 
 
@@ -42,11 +57,12 @@ def test_foul_language_api_paths(monkeypatch):
     token = client.post("/extension/connect", headers=headers).json()["token"]
     body = {"text": "You are a moron."}
     live = client.post("/analyze", headers={"Authorization": "Bearer "+token}, json=dict(body, preview=True))
-    assert live.json()["status"] == "blocked"
+    assert live.json()["status"] == "review"
+    assert live.json()["violations"][0]["highlights"] == [[10,15]]
     assert not client.get("/sessions", headers=headers).json()
-    assert client.post("/analyze", headers=headers, json=body).json()["status"] == "blocked"
+    assert client.post("/analyze", headers=headers, json=body).json()["status"] == "review"
     upload = client.post("/analyze-upload", headers=headers, files={"file": ("draft.txt", b"F**k this.")})
-    assert upload.json()["report"]["status"] == "blocked"
+    assert upload.json()["report"]["status"] == "review"
     assert "moron" not in client.get("/sessions", headers=headers).text
 
 

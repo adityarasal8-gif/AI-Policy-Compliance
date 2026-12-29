@@ -28,6 +28,7 @@ export type Violation = {
   severity: Severity;
   confidence: number;
   quote: string;
+  highlights?: [number, number][];
   policyName: string;
   policySection: string;
   violatedPolicy?: string | null;

@@ -354,12 +354,14 @@ function updateHighlights() {
     let node: Node | null = walker.nextNode();
     while (node) {
       const text = node.textContent ?? "";
-      const start = text.indexOf(quote);
-      if (start >= 0) {
-        const range = new Range();
-        range.setStart(node, start);
-        range.setEnd(node, start + quote.length);
-        ranges.push(range);
+      const spans = top.highlights?.length ? top.highlights : [[0, quote.length]];
+      for (let index = text.indexOf(quote); index >= 0; index = text.indexOf(quote, index + quote.length)) {
+        for (const [start,end] of spans) {
+          const range = new Range();
+          range.setStart(node, index + start);
+          range.setEnd(node, index + end);
+          ranges.push(range);
+        }
       }
       node = walker.nextNode();
     }
@@ -468,12 +470,17 @@ function violationCard(violation: Violation) {
     background: "rgba(251,191,36,.14)",
     color: "#92400e"
   });
-  const policyTitle = createElement("strong", { text: "Policy reference" });
+  const policyTitle = createElement("strong", { text: violation.highlights?.length ? "Flagged wording" : "Policy reference" });
   setStyles(policyTitle, { display: "block", marginBottom: "4px" });
   const source = isSubjectViolation(violation) ? "Subject" : "Body";
   const fullPolicyString = violation.violatedPolicy || `${violation.policyName} - ${violation.policySection}`;
   const policyText = createElement("span", { text: `${fullPolicyString} | ${source}` });
   policyRef.append(policyTitle, policyText);
+  for (const [start, end] of violation.highlights ?? []) {
+    const term = createElement("mark", {text: violation.quote.slice(start, end)});
+    setStyles(term, {display:"inline-block", marginLeft:"6px", padding:"2px 5px", background:"#fde68a", color:"#78350f"});
+    policyRef.append(term);
+  }
 
   const why = createElement("div");
   setStyles(why, { padding: "10px", borderRadius: "14px", background: "rgba(248,250,252,.96)" });

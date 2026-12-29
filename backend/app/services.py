@@ -52,7 +52,7 @@ def _sanitize_employee(employee: Employee) -> Employee:
 
 def _sanitize_report(report: ComplianceReport) -> ComplianceReport:
     items = [v.model_copy(update={
-        "quote": "", "rewrite": "", "explanation": "", "ruleText": "",
+        "quote": "", "highlights": [], "rewrite": "", "explanation": "", "ruleText": "",
         "citation": v.citation.model_copy(update={"text": ""}),
     }) for v in report.violations]
     return report.model_copy(update={"violations": items, "references": []})
