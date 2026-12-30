@@ -317,6 +317,12 @@ def rewrite_sentence(sentence: str, matches: list[tuple[int, int, str]]) -> str:
         request = rewrite_request(command, [])
         if request:
             return request
+    greeting = re.match(r"(?:(?i:hi|hey|hello|dear)\b[^,\n]{0,60}|[A-Z][\w’-]{1,28}),\s+", clean)
+    if greeting:
+        body = clean[greeting.end():]
+        revised = _reframe(body)
+        if revised:
+            return greeting[0] + (revised if revised.startswith("I") else revised[0].lower() + revised[1:])
     result = _reframe(clean) or clean
     result = result[:1].upper() + result[1:]
     if result.endswith((".", "?", "!")):

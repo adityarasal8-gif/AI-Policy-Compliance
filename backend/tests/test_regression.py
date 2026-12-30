@@ -346,3 +346,13 @@ def test_preserve_message_and_highlights_across_channels(monkeypatch, pair_devic
         assert [OBSERVATION[a:b] for a,b in finding["highlights"]] == ["idiot", "the hell"]
         assert draft.replace(finding["quote"], finding["rewrite"]) == standalone
     assert not client.post("/analyze", headers=owner, json={"text":standalone}).json()["violations"]
+
+
+def test_pdf_and_inline_salutations():
+    from backend.app.parser import pdf_page_text
+    draft = f"Hi Maya,\n{OBSERVATION}\nPlease reply by Thursday."
+    parsed = pdf_page_text(draft)
+    assert analyzer.rewrite_text_for_compliance(parsed).splitlines() == [
+        "Hi Maya,", "", SUGGESTION, "Please reply by Thursday."]
+    assert analyzer.rewrite_text_for_compliance("Hi Maya, " + OBSERVATION) == (
+        "Hi Maya, have you noticed that he is doing whatever he wants?")

@@ -48,6 +48,9 @@ def pdf_page_text(raw: str) -> str:
     # Word processors often hard-wrap every line and split words at column edges.
     raw = re.sub(r"(?<=[a-z])-[ \t]*\n[ \t]*(?=[a-z])", "", raw.replace("\f", "\n"))
     raw = re.sub(r"[ \t]+", " ", raw)
+    # A lowercase first sentence after a salutation starts a new paragraph.
+    raw = re.sub(r"(?im)^((?:hi|hey|hello|dear|good (?:morning|afternoon|evening))\b[^,\n]{0,64},) *\n(?=\S)",
+                 r"\1\n\n", raw)
     return re.sub(r"(?<=[^\n.!?:])[ ]*\n *(?=[a-z0-9(])", " ", raw).strip()
 
 
