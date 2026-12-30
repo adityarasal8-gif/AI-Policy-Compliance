@@ -62,7 +62,9 @@ def serialized(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
         with self.lock:
-            return method(self, *args, **kwargs)
+            result = method(self, *args, **kwargs)
+            self.persist()
+            return result
     return wrapped
 
 
@@ -89,6 +91,9 @@ class ComplianceService:
         else:
             self.policy_store.load_references(saved_references)
         self.settings = self.storage.load_settings()
+
+    def persist(self) -> None:
+        """SQLite commits locally. Cloud workspaces also commit the complete mutation remotely."""
 
     def _now(self) -> str:
         return datetime.now(timezone.utc).isoformat()
@@ -135,6 +140,7 @@ class ComplianceService:
             self.save_session(payload, report, employee_id=employee_id, gmail=gmail)
         return report
 
+    @serialized
     def save_session(self, payload: AnalyzeRequest, report: ComplianceReport, employee_id: str | None = None, *, gmail: bool = False) -> SavedSession:
         stored_report = _sanitize_report(report)
         session = SavedSession(
@@ -356,6 +362,7 @@ class ComplianceService:
         events = self.storage.get_audit_events(department, employee_id, limit=100)
         return events
 
+    @serialized
     def mark_audit_reviewed(self, event_id: str) -> AuditEvent:
         event = self.storage.get_audit_event(event_id)
         if event:

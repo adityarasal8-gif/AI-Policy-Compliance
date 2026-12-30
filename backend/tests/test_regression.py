@@ -92,13 +92,14 @@ def test_conduct_boundaries_and_other_risks():
     assert report.cleanSections == 0
 
 
-def test_foul_language_api_paths(monkeypatch):
+def test_foul_language_api_paths(monkeypatch, pair_device):
     import time
     monkeypatch.setattr(main, "verify_token", lambda uid: {"uid": uid, "exp": time.time()+3600})
     headers = {"Authorization": "Bearer tester"}
     token = client.post("/extension/connect", headers=headers).json()["token"]
     body = {"text": "You are a moron."}
-    live = client.post("/analyze", headers={"Authorization": "Bearer "+token}, json=dict(body, preview=True))
+    _, signed = pair_device(client, token)
+    live = client.post("/analyze", **signed(dict(body, preview=True)))
     assert live.json()["status"] == "review"
     assert live.json()["violations"][0]["highlights"] == [[10,15]]
     assert not client.get("/sessions", headers=headers).json()
@@ -207,16 +208,16 @@ def test_fail_closed_model_and_citations(monkeypatch):
     assert report.violations[0].policySection.startswith("Policy 3.1")
 
 
-def test_extension_is_scoped_and_revocable(monkeypatch):
+def test_extension_is_scoped_and_revocable(monkeypatch, pair_device):
     import time
     monkeypatch.setattr(main, "verify_token", lambda uid: {"uid":uid, "exp":time.time()+3600})
     headers = {"Authorization": "Bearer user"}
     token = client.post("/extension/connect", headers=headers).json()["token"]
-    extension = {"Authorization": "Bearer " + token}
+    extension, signed = pair_device(client, token)
     assert client.get("/policies", headers=extension).status_code == 403
-    assert client.post("/analyze", headers=extension, json={"text":"Password: fake"}).json()["status"] == "blocked"
+    assert client.post("/analyze", **signed({"text":"Password: fake"})).json()["status"] == "blocked"
     client.delete("/extension/connect", headers=headers)
-    assert client.post("/analyze", headers=extension, json={"text":"Test"}).status_code == 401
+    assert client.post("/analyze", **signed({"text":"Test"})).status_code == 401
 
 
 def test_groq_wire_contract_offline(monkeypatch):

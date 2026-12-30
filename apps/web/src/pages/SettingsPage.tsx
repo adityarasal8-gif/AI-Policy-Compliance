@@ -1,11 +1,11 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useState, useEffect } from "react";
 import useSWR from "swr";
 import { Building2, Mail, Palette, SlidersHorizontal, UsersRound } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../auth/useAuth";
 import { sendEmailVerification } from "firebase/auth";
 
-import { connectGmail, disconnectGmail, inviteEmployee, listEmployees, saveCompanySettings, updateEmployeeStatus } from "../api/complianceApi";
+import { gmailStatus, connectGmail, disconnectGmail, inviteEmployee, listEmployees, saveCompanySettings, updateEmployeeStatus } from "../api/complianceApi";
 import { NoticeBox } from "../components/common/NoticeBox";
 import { WorkspaceShell } from "../layouts/WorkspaceShell";
 import { maskEmail } from "../lib/privacy";
@@ -49,6 +49,11 @@ export function SettingsPage() {
   const [personalization, setPersonalization] = useState<Personalization>(() => loadPersonalization());
   const [code, setCode] = useState("");
   const [gmail, setGmail] = useState("");
+  const {data: connection, mutate: checkConnection} = useSWR(current === "gmail" ? "gmail-status" : null, gmailStatus,
+    {refreshInterval: data => data?.state === "pairing" ? 6000 : 60000});
+  useEffect(() => {
+    if (connection && connection.state !== "pairing") setGmail("");
+  }, [connection]);
   const [busyKey, setBusyKey] = useState(false);
   const [inviting, setInviting] = useState(false);
   async function copy(value: string, label: string) {
@@ -65,16 +70,17 @@ export function SettingsPage() {
     try {
       if (create) {
         setGmail((await connectGmail()).token);
-        setNotice({ kind: "success", text: "Key created. Paste it into the Gmail extension." });
+        setNotice({ kind: "success", text: "Code created. Pair within five minutes." });
       } else {
         await disconnectGmail();
         setGmail("");
-        setNotice({ kind: "success", text: "Scan key revoked." });
+        setNotice({ kind: "success", text: "Connection revoked." });
       }
     } catch {
-      setNotice({ kind: "error", text: "Could not update the scan key. Try again." });
+      setNotice({ kind: "error", text: "Could not change the connection. Try again." });
     } finally {
       setBusyKey(false);
+      void checkConnection();
     }
   }
   const [department, setDepartment] = useState("Sales");
@@ -92,7 +98,7 @@ export function SettingsPage() {
     const key = "workspace-" + user.uid;
     const previous = sessionStorage.getItem(key) || "";
     try {
-      await disconnectGmail().catch(() => undefined);
+      await disconnectGmail();
       setGmail("");
       sessionStorage.setItem(key, workspace.trim());
       await refresh();
@@ -202,6 +208,7 @@ export function SettingsPage() {
         <div hidden={current !== "workspace"}>
           <form className="preference-panel" onSubmit={save}>
             <h2>{role === "admin" ? "Company profile" : "My account"}</h2>
+            {profile?.storage === "firestore" && <p>Firebase storage · Policies, workspace settings and audit history persist across restarts.</p>}
             <div className="settings-fields">
               <label>Organization name
                 <input readOnly={role !== "admin"} required maxLength={100} defaultValue={profile?.workspaceName} name="organizationName" />
@@ -238,20 +245,23 @@ export function SettingsPage() {
         <div hidden={current !== "gmail"}>
           <section className="preference-panel">
             <h2>Gmail extension</h2>
+            <p role="status">{connection?.state === "connected" && connection.expiresAt
+              ? "Paired until " + new Date(connection.expiresAt * 1000).toLocaleString()
+              : connection?.state === "pairing" ? "Waiting for pairing" : connection ? "No device paired to this workspace" : "Checking connection…"}</p>
             <ol className="setup-list">
               <li><a href="/complylens-extension.zip" download>Download the extension</a> and extract the ZIP.</li>
               <li>In <code>chrome://extensions</code>, enable Developer mode, choose <strong>Load unpacked</strong> and select the extracted folder.</li>
-              <li>Reload Gmail. Paste a new scan key into the ComplyLens popup and choose <strong>Save key</strong>.</li>
+              <li>Reload Gmail. Paste the code into the ComplyLens popup and choose <strong>Pair device</strong>.</li>
             </ol>
             <div className="key-controls">
-              <button className="primary-action" disabled={busyKey} onClick={() => void changeKey(true)}>Create scan key</button>
-              <button className="secondary-action-button" disabled={busyKey} onClick={() => void changeKey(false)}>Revoke scan key</button>
+              <button className="primary-action" disabled={busyKey} onClick={() => void changeKey(true)}>Create pairing code</button>
+              <button className="secondary-action-button" disabled={busyKey} onClick={() => void changeKey(false)}>Revoke connection</button>
             </div>
             {gmail && <div className="settings-row">
-              <label>Gmail scan key<input type="password" autoComplete="off" readOnly value={gmail} onFocus={e => e.target.select()} /></label>
-              <button className="secondary-action-button" onClick={() => void copy(gmail, "Scan key")}>Copy scan key</button>
+              <label>Gmail pairing code<input type="password" autoComplete="off" readOnly value={gmail} onFocus={e => e.target.select()} /></label>
+              <button className="secondary-action-button" onClick={() => void copy(gmail, "Pairing code")}>Copy code</button>
             </div>}
-            <p>Creating a key replaces your previous key. It expires within an hour or on server restart.</p>
+            <p>Codes work once for up to five minutes. Pairing lasts 30 days across restarts. Creating another code, signing out or switching workspaces revokes the connection. Use a private Chrome profile.</p>
           </section>
           <section className="preference-panel">
             <h2>What gets saved</h2>

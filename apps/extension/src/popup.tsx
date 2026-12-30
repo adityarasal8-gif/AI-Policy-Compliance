@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { ComplianceReport } from "@complylens/shared";
 import "./popup.css";
@@ -8,6 +8,13 @@ function Popup() {
   const [report,setReport] = useState<ComplianceReport | null>(null);
   const [notice,setNotice] = useState("");
   const [busy,setBusy] = useState(false);
+  const [expiry,setExpiry] = useState(0);
+  async function device(type: string, code?: string) {
+    const result = await chrome.runtime.sendMessage({type, code});
+    if (result?.error) throw new Error(result.error);
+    setExpiry(result?.expiresAt ?? 0);
+  }
+  useEffect(() => { void device("status").catch(() => setNotice("Device status unavailable.")); }, []);
   async function message(type:string, extra: object = {}) {
     const [tab] = await chrome.tabs.query({active:true,currentWindow:true});
     if (!tab?.id) throw new Error("Open Gmail first.");
@@ -29,25 +36,27 @@ function Popup() {
   }
   return <main className="scan-popup">
     <h2>ComplyLens · Gmail</h2>
-    <p>Get a temporary scan key in <a target="_blank" rel="noreferrer" href="https://capgemini-buildathon.web.app/settings#gmail">Settings</a>. It stays in this browser session.</p>
-    <input type="password" value={key} onChange={e => setKey(e.target.value.trim())} placeholder="Paste scan key" aria-label="Scan key" />
-    <button disabled={busy || !/^clx_[\w-]{43}$/.test(key)} onClick={() => run(async () => {
-      await chrome.storage.session.set({token:key,live:false});
-      setKey(""); setNotice("Key saved. Open a Gmail draft and scan to verify.");
-    })}>Save key</button>
+    {expiry > Date.now()/1000 && <p>Device paired until {new Date(expiry*1000).toLocaleDateString()}. Scan to verify access.</p>}
+    <p>Get a single-use code in <a target="_blank" rel="noreferrer" href="https://capgemini-buildathon.web.app/settings#gmail">Settings → Gmail</a>. Pair only on a trusted Chrome profile.</p>
+    <input type="password" value={key} onChange={e => setKey(e.target.value.trim())} placeholder="Paste pairing code" aria-label="Pairing code" />
+    <button disabled={busy || !/^clx_[0-9a-f]{64}\.[\w-]{43}$/.test(key)} onClick={() => run(async () => {
+      await device("pair", key);
+      setKey(""); setNotice("Paired. Open a draft to scan.");
+    })}>Pair device</button>
     <p>Checks send the subject and body to ComplyLens. Use sample drafts only. Manual scans and rescans after a rewrite save a summary. Live previews are temporary.</p>
     <button disabled={busy} onClick={() => run(scan)}>Scan current draft</button>
     <button disabled={busy} onClick={() => run(async () => {
-      if (!(await chrome.storage.session.get("token")).token) throw new Error("Save a key first.");
+      if (expiry <= Date.now()/1000) throw new Error("Pair this device first.");
       await message("live", {enabled:true});
       await chrome.storage.session.set({live:true});
       setNotice("Live checks enabled in this Gmail tab until reload.");
     })}>Enable live checks in this tab</button>
     <button disabled={busy} onClick={() => run(async () => {
-      await chrome.storage.session.clear();
+      setExpiry(0);
+      await device("forget");
       await message("live", {enabled:false}).catch(() => undefined);
       setReport(null); setNotice("Disconnected. Checks stopped.");
-    })}>Stop and forget key</button>
+    })}>Disconnect device</button>
     <p role="status">{busy ? "Working…" : notice}</p>
     {report && <section>
       <strong>{report.status} · {report.score}%</strong>

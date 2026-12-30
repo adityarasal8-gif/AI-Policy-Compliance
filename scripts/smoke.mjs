@@ -2,15 +2,20 @@
 import { chromium } from "@playwright/test";
 import { loadEnv } from "vite";
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { resolve, dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import assert from "node:assert/strict";
 const site = "https://capgemini-buildathon.web.app";
 const api = "https://complylens-ai-api.onrender.com";
 const apiKey = loadEnv("production","apps/web").VITE_FIREBASE_API_KEY;
 const folder = resolve("dist/extension");
-const ctx = await chromium.launchPersistentContext("", {
+const restart = process.argv.includes("--restart");
+const profile = await mkdtemp(resolve(tmpdir(),"complylens-smoke-"));
+const launch = () => chromium.launchPersistentContext(profile, {
   channel:"chromium", headless:true, args:["--disable-extensions-except="+folder,"--load-extension="+folder]
 });
+let ctx = await launch();
 const auth = async (method, data) => {
   const response = await ctx.request.post("https://identitytoolkit.googleapis.com/v1/accounts:"+method+"?key="+apiKey, {data, maxRetries: method === "delete" ? 3 : 0});
   if (!response.ok()) throw Error(method+" "+(await response.json()).error.message);
@@ -29,6 +34,12 @@ try {
   const me = await ctx.request.get(api+"/me",{headers});
   console.log("Authenticated membership",me.status());
   assert.ok(me.ok());
+  assert.equal((await me.json()).storage, "firestore");
+  const root = (await me.json()).workspaceId;
+  console.log("Synthetic workspace", root);
+  const url = "https://firestore.googleapis.com/v1/projects/capgemini-buildathon/databases/(default)/documents/complylensPrivate/v1/workspaces/"+root;
+  for (const h of [{}, headers]) assert.equal((await ctx.request.get(url,{headers:h})).status(),403);
+  console.log("Direct client database reads denied");
   assert.equal((await me.json()).policyChunks, 33);
   const policies = await (await ctx.request.get(api+"/policies",{headers})).json();
   assert.equal(policies.filter(p => p.owner === "Baseline" && p.enabled).length, 5);
@@ -48,7 +59,7 @@ try {
     console.log("Verified five starter documents and targeted citations on hosted API");
   }
 
-  const page = await ctx.newPage();
+  let page = await ctx.newPage();
   page.on("pageerror", err => console.log("Page error", err.message.slice(0,100)));
   page.setDefaultTimeout(20000);
   if (!process.argv.includes("--published")) {
@@ -127,16 +138,45 @@ try {
   await checkLayout("team");
   await page.getByRole("link",{name:"Gmail",exact:true}).click();
   await checkLayout("gmail-settings");
-  await page.getByRole("button",{name:"Create scan key"}).click();
-  const key = await page.getByLabel("Gmail scan key").inputValue();
+  await page.getByRole("button",{name:"Create pairing code"}).click();
+  const key = await page.getByLabel("Gmail pairing code").inputValue();
   assert.ok(key.startsWith("clx_"));
   console.log("Policies, reports, audit and connection passed");
-  const worker = ctx.serviceWorkers()[0] || await ctx.waitForEvent("serviceworker",{timeout:5000});
-  const popup = await ctx.newPage();
+  let worker = ctx.serviceWorkers()[0] || await ctx.waitForEvent("serviceworker",{timeout:5000});
+  let popup = await ctx.newPage();
   await popup.goto("chrome-extension://"+new URL(worker.url()).host+"/popup.html");
-  await popup.getByLabel("Scan key").fill(key);
-  await popup.getByText("Save key").click();
-  await popup.getByText(/Key saved/).waitFor();
+  await popup.getByLabel("Pairing code").fill(key);
+  await popup.getByText("Pair device",{exact:true}).click();
+  await popup.getByText(/Paired\. Open a draft/).waitFor({timeout:95000});
+  assert.ok(!(await worker.evaluate(() => chrome.storage.session.get("token"))).token);
+  if (restart) {
+    const prior = await (await ctx.request.get(api+"/audit-events",{headers})).json();
+    const settings = await ctx.request.post(api+"/settings/company",{headers,data:{organizationName:"Persistence test",threshold:.66}});
+    assert.ok(settings.ok());
+    const invite = await ctx.request.post(api+"/employees",{headers,data:{email:"sample@example.invalid",department:"HR",sendEmail:false}});
+    assert.ok(invite.ok());
+    await ctx.close();
+    console.log("Ready for service restart. Chrome closed.");
+    await new Promise(done => setTimeout(done, 125000));
+    ctx = await launch();
+    const after = await (await ctx.request.get(api+"/me",{headers,timeout:95000})).json();
+    assert.equal(after.workspaceName, "Persistence test");
+    assert.equal(after.threshold, .66);
+    assert.equal((await (await ctx.request.get(api+"/employees",{headers})).json()).length,1);
+    const audit = await (await ctx.request.get(api+"/audit-events",{headers})).json();
+    assert.ok(prior.length && prior.every(e => audit.some(row=>row.id===e.id)));
+    assert.equal((await (await ctx.request.get(api+"/policies/file?policy=Test",{headers})).text()),"Never publish project Falcon.");
+    const check = await (await ctx.request.post(api+"/analyze",{headers,data:{text:"I will publish project Falcon.",preview:true}})).json();
+    assert.ok(check.violations.some(v=>v.policyName==="Test"));
+    console.log("Cold restore of policies, download, retrieval, audit, team and settings passed");
+    page = await ctx.newPage();
+    await page.goto(site+"/settings#gmail",{waitUntil:"domcontentloaded"});
+    await page.getByText(/Paired until/).waitFor({timeout:45000});
+    worker = ctx.serviceWorkers()[0] || await ctx.waitForEvent("serviceworker",{timeout:10000});
+    popup = await ctx.newPage();
+    await popup.goto("chrome-extension://"+new URL(worker.url()).host+"/popup.html");
+    await popup.getByText(/Device paired until/).waitFor();
+  }
   const gmail = await ctx.newPage();
   await gmail.route("https://mail.google.com/**", r => r.fulfill({path:resolve("apps/extension/test/gmail-simulator.html")}));
   await gmail.goto("https://mail.google.com/mail/u/0/");
@@ -188,8 +228,10 @@ try {
     await gmail.locator("#composeBody").filter({hasText:"I have concerns about this. Please review by Friday."}).waitFor();
   }
   console.log("Gmail simulator with unpacked MV3 extension and deployed API passed");
-  await page.getByRole("button",{name:"Revoke scan key"}).click();
-  await page.getByText("Scan key revoked.").waitFor();
+  await page.getByRole("button",{name:"Revoke connection"}).click();
+  await page.getByText("Connection revoked.").waitFor();
+  await gmail.locator("#composeBody").fill("Revoked device test.");
+  await gmail.locator("#complylens-tooltip").filter({hasText:/Reconnect Gmail/i}).waitFor();
   if (process.argv.includes("--published")) {
     await page.getByRole("link",{name:"Audit Trail",exact:true}).click();
     await page.getByLabel("Source").selectOption("gmail");
@@ -203,5 +245,10 @@ try {
 } finally {
   try {
     if (identity) { await auth("delete",{idToken:identity.idToken}); console.log("Synthetic account removed"); }
-  } finally { await ctx.close(); }
+  } finally {
+    await ctx.close();
+    const owned = await realpath(profile);
+    if (dirname(owned) === await realpath(tmpdir()) && owned === await realpath(profile) && owned.includes("complylens-smoke-"))
+      await rm(owned, {recursive:true,force:true,maxRetries:4});
+  }
 }

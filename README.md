@@ -2,7 +2,7 @@
 
 [Web preview](https://capgemini-buildathon.web.app) · [API status](https://complylens-ai-api.onrender.com/health) · [Chrome package](https://capgemini-buildathon.web.app/complylens-extension.zip)
 
-The free preview is for synthetic examples. Render's local filesystem can reset on restarts, redeploys and idle spin-downs. Firebase sign-in accounts persist independently. A successful check does not certify compliance and the extension does not intercept Send.
+The free preview is for synthetic examples. The hosted API stores policies, original uploads, account settings, membership, redacted sessions and audit events in Cloud Firestore. Local development uses SQLite. Firebase sign-in accounts persist independently. A successful check does not certify compliance and the extension does not intercept Send.
 
 ## Use the workspace
 
@@ -14,9 +14,15 @@ The free preview is for synthetic examples. Render's local filesystem can reset 
 
 ## Gmail
 
-Extract the ZIP, open chrome://extensions, enable Developer mode and use Load unpacked on the extracted folder. Reload Gmail. In ComplyLens Settings, create and copy a scan key. Paste it into the extension popup and save it. Open a compose window, then click CL or enable live checks in that tab. The subject and body are sent to the deployed API. Attachments are excluded. Live checks are opt-in per tab. The extension never sends email.
+Extract the ZIP, open chrome://extensions, enable Developer mode and use Load unpacked on the extracted folder. Reload Gmail. In ComplyLens Settings → Gmail, create and copy a pairing code. Paste it into the extension popup and select Pair device. Open a compose window, then click CL or enable live checks in that tab. The subject and body are sent to the deployed API. Attachments are excluded. Live checks are opt-in per tab. The extension never sends email.
 
-The key grants scan access to one workspace for at most one hour. It is kept in Chrome session storage. Creating a new key replaces the previous key. Reconnect after service restarts. Revoke the key in Settings. Use Stop and forget key on shared devices.
+A code expires in at most five minutes and pairs one Chrome profile for 30 days. The extension stores a non-exportable P-256 signing key in IndexedDB. Each scan signs its timestamp, method, path and body. The server checks the device record, timestamp, workspace and membership. Pairing another device, website sign-out, workspace changes and revocation invalidate the previous connection. Use Disconnect device on shared computers. Use a separate Chrome profile for each workspace. The pairing belongs to that profile and does not verify which Gmail account is open.
+
+### Hosted storage
+
+The Render service requires COMPLYLENS_FIRESTORE_AUTH supplied as a protected environment variable with the dedicated Firebase identity UID, refresh credential and Firebase API key. Never commit those values. The identity UID must match the backend-only rule in firestore.rules. The rules preserve the existing signed-in client access outside complylensPrivate. Audit that separate legacy access before storing any other data there.
+
+The server uses a conditional Firestore commit for the workspace manifest, changed compressed SQLite blocks and any original file parts. A failed read never initializes a replacement workspace. A write conflict returns 409 and storage errors return 503. Refresh before retrying. Cloud Firestore free quotas apply, including 1 GiB total storage, 50,000 reads and 20,000 writes per day. Each signed scan updates the anti-replay counter. Monitor quotas in Firebase. Persistence across restarts does not protect against deletion. The free deployment has no automatic backups.
 
 ## Development
 
@@ -41,10 +47,10 @@ npx playwright install chromium --no-shell
 node scripts/smoke.mjs
 ~~~
 
-The smoke test uses the built website, a disposable Firebase email login, Render, and an isolated Chromium profile with a local Gmail simulator. It deletes the test login in a finally block. Synthetic checks remain in the temporary workspace until the server resets. Add --published to run against Hosting. It never opens an actual inbox.
+The smoke test uses the built website, a disposable Firebase email login, Render, and an isolated Chromium profile with a local Gmail simulator. It deletes the test login in a finally block. Synthetic checks remain in an isolated Firestore workspace until explicitly cleaned up. Use --published --restart to allow a 125-second window for an operator to restart the API and validate the same Chrome profile. Add --published to run against Hosting. It never opens an actual inbox.
 
 Render builds the release/complylens-secure branch with pip install -r backend/requirements.txt and runs a single Uvicorn process. Keep WEB_ORIGINS restricted to the frontend origins. After building the site and ZIP, deploy using firebase deploy --only hosting --project capgemini-buildathon. See [backend details](backend/README.md) before changing retrieval or model settings.
 
 ## Production boundaries
 
-Use durable encrypted storage, implement retention and deletion controls, centrally managed membership and revocation, scan uploaded files in an isolated service, enforce quotas at the network edge, and validate retrieval and false negatives against approved policy examples before processing company data. Do not rely on this preview as a regulatory determination or a delivery-control system.
+Implement backups, retention and deletion controls, centrally managed membership and revocation, scan uploaded files in an isolated service, enforce quotas at the network edge, and validate retrieval and false negatives against approved policy examples before processing company data. Do not rely on this preview as a regulatory determination or a delivery-control system.

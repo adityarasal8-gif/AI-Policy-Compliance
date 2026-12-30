@@ -89,7 +89,7 @@ export function WorkspaceShell({ children, role }: { children: React.ReactNode; 
         </div>
       </aside>
       <section className="workspace-main">
-        {profile?.temporary && <div className="preview-note"><strong>Free preview</strong> · Use sample content only. Data resets on server restart. {profile.modelEnabled ? "Manual scans may use Groq." : "Local rules and retrieval only."}</div>}
+        {profile?.temporary && <div className="preview-note"><strong>Free preview</strong> · Use sample content only. Storage is temporary. {profile.modelEnabled ? "Manual scans may use Groq." : "Local rules and retrieval only."}</div>}
         {children}
       </section>
     </main>

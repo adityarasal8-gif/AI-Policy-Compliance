@@ -284,7 +284,7 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
             </Link>
             <Link className="overview-action" to="/settings">
               <MailCheck size={20} />
-              <div><strong>Connect Gmail</strong><p>Download the extension and create a temporary scan key.</p></div>
+              <div><strong>Connect Gmail</strong><p>Download the extension and pair your Chrome profile.</p></div>
             </Link>
           </section>
         </section>

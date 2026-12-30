@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import os
 import hashlib
-import secrets
 import re
 import time
 from threading import RLock
@@ -37,6 +36,9 @@ from .analyzer import rewrite_text_for_compliance
 from .parser import extract_text_from_bytes
 from .services import ComplianceService
 from .embeddings import encoder
+from . import devices
+from .durable import CloudWorkspace, Firestore, Conflict, StorageUnavailable
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger("complylens")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -44,7 +46,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 env_path = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(env_path, override=False)
 
-app = FastAPI(title="ComplyLens API", version="0.2.1")
+app = FastAPI(title="ComplyLens API", version="0.3.0")
 
 PROJECT = os.getenv("FIREBASE_PROJECT_ID", "capgemini-buildathon")
 cert_request = GoogleRequest(session=cachecontrol.CacheControl(requests.Session()))
@@ -64,7 +66,9 @@ services = WeakValueDictionary()
 recent = {}
 lock = RLock()
 limits = {}
-connections = {}
+# Never silently use temporary disk in the hosted deployment.
+cloud = Firestore(PROJECT) if os.getenv("RENDER") or os.getenv("COMPLYLENS_FIRESTORE_AUTH") else None
+grants = cloud or devices.MemoryDevices()
 
 
 @app.middleware("http")
@@ -73,6 +77,8 @@ async def limits_and_headers(request: Request, call_next):
         size = request.headers.get("content-length", "")
         if not size.isdecimal() or len(size) > 9 or int(size) > 5_300_000:
             return JSONResponse({"detail": "A known body size under 5.3 MB is required."}, 413)
+    if request.method == "POST" and request.url.path in ("/analyze", "/extension/disconnect"):
+        request.state.body = await request.body()
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -83,15 +89,15 @@ async def limits_and_headers(request: Request, call_next):
 def get_current_user(request: Request, cred: HTTPAuthorizationCredentials = Depends(security)):
     if not cred:
         raise HTTPException(401, "Sign in to access this workspace.")
-    extension = cred.credentials.startswith("clx_")
+    extension = cred.credentials.startswith("cld_")
+    if cred.credentials.startswith("clx_"):
+        raise HTTPException(403 if request.url.path != "/analyze" else 401, "Pair this code in the updated Gmail extension.")
     if extension:
-        key = hashlib.sha256(cred.credentials.encode()).digest()
-        connection = connections.get(key)
-        if not connection or connection[0] <= time.monotonic():
-            raise HTTPException(401, "Reconnect Gmail in ComplyLens settings.")
-        if request.url.path != "/analyze":
+        if request.method != "POST":
             raise HTTPException(403, "Scan access only.")
-        _, claims, bound_workspace = connection
+        claims, bound_workspace = devices.authenticate(
+            grants, cred.credentials, request.url.path, request.headers.get("x-cl-time", ""),
+            request.headers.get("x-cl-signature", ""), getattr(request.state, "body", b""))
     else:
         try:
             claims = verify_token(cred.credentials)
@@ -111,16 +117,24 @@ def get_current_user(request: Request, cred: HTTPAuthorizationCredentials = Depe
         counters[uid] = counters.get(uid, 0) + 1
         if counters[uid] > 100:
             raise HTTPException(429, "Please wait a minute before retrying.")
-        service = services.get(workspace)
-        if service is None:
-            path = DATA / workspace / "state.sqlite3"
-            if workspace != personal and not path.is_file():
-                raise HTTPException(403, "Workspace unavailable or invitation required.")
-            service = ComplianceService(path)
-            services[workspace] = service
-            recent[workspace] = service
-            if len(recent) > 6:
-                recent.pop(next(iter(recent)))
+    if cloud:
+        try:
+            service = CloudWorkspace(cloud, workspace, create=workspace == personal)
+            request.state.workspace = service  # Keep downloads alive through FileResponse.
+        except PermissionError:
+            raise HTTPException(403, "Workspace unavailable or invitation required.") from None
+    else:
+        with lock:
+            service = services.get(workspace)
+            if service is None:
+                path = DATA / workspace / "state.sqlite3"
+                if workspace != personal and not path.is_file():
+                    raise HTTPException(403, "Workspace unavailable or invitation required.")
+                service = ComplianceService(path)
+                services[workspace] = service
+                recent[workspace] = service
+                if len(recent) > 6:
+                    recent.pop(next(iter(recent)))
     role, employee_id, department = "admin", "owner-" + personal, "General"
     if workspace != personal:
         if not claims.get("email_verified"):
@@ -140,26 +154,39 @@ def get_service(user: dict = Depends(get_current_user)) -> ComplianceService:
     return user["service"]
 
 
+@app.get("/extension/connect")
+def device_status(user: dict = Depends(get_current_user)):
+    return devices.status(grants, user["uid"], user["workspace"])
+
+
 @app.post("/extension/connect")
 def connect_extension(user: dict = Depends(get_current_user)):
-    token = "clx_" + secrets.token_urlsafe(32)
-    claims = user["claims"]
-    ttl = min(3600, int(claims["exp"] - time.time()))
-    with lock:
-        for key, (expiry, previous, _) in list(connections.items()):
-            if previous["uid"] == user["uid"] or expiry <= time.monotonic():
-                connections.pop(key)
-        connections[hashlib.sha256(token.encode()).digest()] = (
-            time.monotonic() + ttl, claims, user["workspace"])
-    return {"token": token, "expiresIn": ttl}
+    return devices.issue(grants, user)
+
+
+class PairRequest(BaseModel):
+    code: str = Field(max_length=128)
+    publicKey: str = Field(max_length=96)
+
+
+@app.post("/extension/pair")
+def pair_extension(payload: PairRequest):
+    return devices.pair(grants, payload.code, payload.publicKey)
 
 
 @app.delete("/extension/connect")
 def disconnect_extension(user: dict = Depends(get_current_user)):
-    with lock:
-        for key, (_, previous, _) in list(connections.items()):
-            if previous["uid"] == user["uid"]:
-                connections.pop(key)
+    devices.revoke(grants, user["uid"])
+    return {"disconnected": True}
+
+
+@app.post("/extension/disconnect")
+def disconnect_device(request: Request, cred: HTTPAuthorizationCredentials = Depends(security)):
+    if not cred:
+        devices.deny()
+    devices.authenticate(grants, cred.credentials, request.url.path,
+                         request.headers.get("x-cl-time", ""), request.headers.get("x-cl-signature", ""),
+                         request.state.body)
     return {"disconnected": True}
 
 
@@ -168,7 +195,7 @@ def profile(user: dict = Depends(get_current_user)):
     service = user["service"]
     return {"role": user["db_role"], "department": user["department"], "workspaceId": user["workspace"],
             "workspaceName": service.settings.organizationName, "threshold": service.settings.threshold,
-            "policyChunks": service.policy_chunk_count, "temporary": bool(os.getenv("RENDER")),
+            "policyChunks": service.policy_chunk_count, "temporary": False, "storage": "firestore" if cloud else "sqlite",
             "modelEnabled": os.getenv("ENABLE_LLM_ANALYSIS", "").lower() == "true" and bool(os.getenv("GROQ_API_KEY"))}
 
 
@@ -197,8 +224,16 @@ app.add_middleware(
     allow_origins=os.getenv("WEB_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(","),
     allow_credentials=False,
     allow_methods=["*"],
-    allow_headers=["Authorization", "Content-Type", "X-Workspace-Id"],
+    allow_headers=["Authorization", "Content-Type", "X-Workspace-Id", "X-CL-Time", "X-CL-Signature"],
 )
+
+
+@app.exception_handler(StorageUnavailable)
+async def storage_failure(request: Request, exc: StorageUnavailable):
+    if isinstance(exc, Conflict):
+        return JSONResponse(status_code=409, content={"detail": "Workspace changed. Refresh and retry."})
+    logger.error("Storage operation unavailable")
+    return JSONResponse(status_code=503, content={"detail": "Storage unavailable. Refresh to confirm changes before retrying."})
 
 
 @app.exception_handler(HTTPException)

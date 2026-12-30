@@ -75,18 +75,18 @@ def test_starter_library(tmp_path):
     assert ComplianceService(path).policy_chunk_count == 33
 
 
-def test_connected_gmail_audit(monkeypatch, tmp_path):
+def test_connected_gmail_audit(monkeypatch, tmp_path, pair_device):
     monkeypatch.setattr(main, "DATA", tmp_path)
     monkeypatch.setattr(main, "verify_token", lambda uid: {"uid": uid, "exp": time.time()+3600})
     client = TestClient(main.app)
     owner = {"Authorization": "Bearer owner-audit"}
     other = {"Authorization": "Bearer other-audit"}
     token = client.post("/extension/connect", headers=owner).json()["token"]
-    extension = {"Authorization": "Bearer "+token,
-                 "X-Workspace-Id": client.get("/me", headers=other).json()["workspaceId"]}
+    extension, signed = pair_device(client, token)
+    extension["X-Workspace-Id"] = client.get("/me", headers=other).json()["workspaceId"]
     draft = {"text": "get this shit done immediately", "department": "HR"}
     for preview in (True, False):
-        result = client.post("/analyze", headers=extension, json=dict(draft, preview=preview)).json()
+        result = client.post("/analyze", **signed(dict(draft, preview=preview))).json()
         assert result["violations"][0]["rewrite"] == "Please complete this task right away."
         events = client.get("/audit-events", headers=owner)
         assert len(events.json()) == int(not preview)

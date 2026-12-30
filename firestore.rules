@@ -1,0 +1,20 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function backend() {
+      return request.auth != null && request.auth.uid == '2nnK5Cgn3HaN4p7SLOej9TLRVNl2';
+    }
+
+    // The API enforces workspace membership. No direct client access here.
+    match /complylensPrivate/{record=**} {
+      allow read, write: if backend();
+    }
+
+    // Preserve the existing Firebase project's signed-in access elsewhere.
+    // Overlapping allow rules are additive, so exclude the new root explicitly.
+    match /{collection}/{record=**} {
+      allow read, write: if collection != "complylensPrivate"
+                         && request.auth != null && !backend();
+    }
+  }
+}

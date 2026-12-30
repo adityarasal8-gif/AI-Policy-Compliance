@@ -22,6 +22,7 @@ export type Membership = {
   policyChunks: number;
   modelEnabled: boolean;
   temporary: boolean;
+  storage?: "firestore" | "sqlite";
 };
 
 export const membership = () => requestJson<Membership>("/me");
@@ -29,6 +30,7 @@ export async function connectGmail() {
   await firebaseServices?.auth.currentUser?.getIdToken(true);
   return requestJson<{token:string; expiresIn:number}>("/extension/connect", { method:"POST", body:"{}" });
 }
+export const gmailStatus = () => requestJson<{state: "connected" | "pairing" | "disconnected"; expiresAt?: number}>("/extension/connect");
 export const disconnectGmail = () => requestJson("/extension/connect", {method:"DELETE"});
 
 async function getAuthHeaders(headers?: HeadersInit) {
