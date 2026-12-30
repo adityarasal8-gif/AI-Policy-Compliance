@@ -10,6 +10,8 @@ const site = "https://capgemini-buildathon.web.app";
 const api = "https://complylens-ai-api.onrender.com";
 const apiKey = loadEnv("production","apps/web").VITE_FIREBASE_API_KEY;
 const folder = resolve("dist/extension");
+const observation = "you seeing this idiot doing whatever the hell he wants";
+const improved = "Have you noticed that he is doing whatever he wants?";
 const restart = process.argv.includes("--restart");
 const profile = await mkdtemp(resolve(tmpdir(),"complylens-smoke-"));
 const launch = () => chromium.launchPersistentContext(profile, {
@@ -35,6 +37,7 @@ try {
   console.log("Authenticated membership",me.status());
   assert.ok(me.ok());
   assert.equal((await me.json()).storage, "firestore");
+  console.log("External analysis enabled", (await me.json()).modelEnabled);
   const root = (await me.json()).workspaceId;
   console.log("Synthetic workspace", root);
   const url = "https://firestore.googleapis.com/v1/projects/capgemini-buildathon/databases/(default)/documents/complylensPrivate/v1/workspaces/"+root;
@@ -118,6 +121,21 @@ try {
   await page.getByRole("button",{name:"Run Analysis again"}).click();
   await page.getByText("No active violations").waitFor();
   console.log("Web sign-in, live preview, analysis, rewrite and rescan passed");
+  await page.getByRole("button",{name:"New scan",exact:true}).click();
+  await page.locator(".composer-textarea").fill(observation);
+  await page.locator(".live-check").filter({hasText:improved}).waitFor();
+  await page.getByRole("button",{name:"Run Analysis",exact:true}).click();
+  await page.locator(".rewrite-box").filter({hasText:improved}).waitFor();
+  assert.deepEqual(await page.locator(".violation-policy-line mark").allTextContents(), ["idiot", "the hell"]);
+  await page.screenshot({path:"dist/sentence-rewrite.png"});
+  await page.getByRole("button",{name:"Apply suggestion"}).click();
+  assert.equal(await page.getByLabel("Editable compliance draft").inputValue(),improved);
+  await page.getByRole("button",{name:"Run Analysis again"}).click();
+  await page.getByText("No active violations").waitFor();
+  const message = "Hi Maya,\n\n"+observation+"\nPlease reply by Thursday.";
+  const direct = await ctx.request.post(api+"/rewrite",{headers,data:{text:message}});
+  assert.equal((await direct.json()).rewrite, message.replace(observation,improved));
+  console.log("Web sentence, both highlights, rescan and message rewrite passed");
   await page.getByRole("link",{name:"Policies",exact:true}).click();
   await page.locator(".policy-upload-card input").setInputFiles({name:"Test.txt",mimeType:"text/plain",buffer:Buffer.from("Never publish project Falcon.")});
   await page.getByText("Test",{exact:true}).first().waitFor();
@@ -227,6 +245,22 @@ try {
     await gmail.getByText("Apply rewrite",{exact:true}).first().click();
     await gmail.locator("#composeBody").filter({hasText:"I have concerns about this. Please review by Friday."}).waitFor();
   }
+  if (process.argv.includes("--published")) {
+    const draft = "Hi Maya,\n"+observation+"\nPlease reply by Thursday.";
+    await gmail.locator("#composeBody").fill(draft);
+    const card = gmail.locator("#complylens-tooltip").filter({hasText:improved});
+    await card.waitFor();
+    assert.deepEqual(await card.locator("mark").allTextContents(), ["idiot","the hell"]);
+    await gmail.screenshot({path:"dist/gmail-sentence-rewrite.png"});
+    await card.getByText("Apply rewrite",{exact:true}).first().click();
+    await gmail.getByText("Scan summary saved to your workspace").waitFor();
+    assert.equal(await gmail.locator("#composeBody").innerText(),draft.replace(observation,improved));
+    await gmail.locator("#composeSubject").fill(observation);
+    await card.filter({hasText:"| Subject"}).waitFor();
+    await card.getByText("Apply rewrite",{exact:true}).first().click();
+    assert.equal(await gmail.locator("#composeSubject").inputValue(),improved);
+    console.log("Gmail sentence in subject and body, surrounding text preserved");
+  }
   console.log("Gmail simulator with unpacked MV3 extension and deployed API passed");
   await page.getByRole("button",{name:"Revoke connection"}).click();
   await page.getByText("Connection revoked.").waitFor();
@@ -244,7 +278,12 @@ try {
   }
 } finally {
   try {
-    if (identity) { await auth("delete",{idToken:identity.idToken}); console.log("Synthetic account removed"); }
+    if (identity) {
+      const fresh = await auth("signInWithPassword",{email,password,returnSecureToken:true});
+      assert.equal(fresh.localId,identity.localId);
+      await auth("delete",{idToken:fresh.idToken});
+      console.log("Synthetic account removed");
+    }
   } finally {
     await ctx.close();
     const owned = await realpath(profile);

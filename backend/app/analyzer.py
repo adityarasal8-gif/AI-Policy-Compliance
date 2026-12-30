@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from .models import ComplianceReport, PolicyReference, Violation
 from .policy_store import PolicyStore, tokenize
 from .uploaded import proposed, supported_checks
-from .tone import rewrite_request
+from .tone import rewrite_sentence
 from .baseline import starter_section, match_starter
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,8 @@ FOUL_LANGUAGE = re.compile(
     r"|b[i1!*]+tch(?:es|y|ing)?|bastards?|c[u*]nts?|cocksuckers?|dickheads?|pricks?"
     r"|(?:dumb|jack|smart)?a[s$*]{2}(?:es|holes?)?|arseholes?|douchebags?"
     r"|idiots?|morons?|stupid|jerks?|crap(?:py)?|damn(?:ed|it)?|piss(?:ed|ing)?\s+off"
-    r"|shut\s+(?:the\s+hell\s+)?up|(?:go\s+to|what\s+the)\s+hell|screw\s+you"
+    r"|(?:(?<=why )|(?<=how )|(?<=who )|(?<=when )|(?<=where )|(?<=whatever )|(?<=whoever )|(?<=what ))the\s+hell"
+    r"|shut\s+(?:the\s+(?:hell|f[u*][c*]k)\s+)?up|(?:go\s+to|what\s+the)\s+hell|screw\s+you"
     r")(?!\w)", re.I)
 CONDUCT = PolicyReference(
     id="unmatched", policy="Built-in check", section="Foul language",
@@ -77,123 +78,7 @@ def conduct_suggestion(sentence: str) -> tuple[list[tuple[int, int]], str]:
     spans = [(offsets[a], offsets[b]) for a, b, _ in matches]
     if SECRET.search(sentence):
         return spans, SECRET_REWRITE
-    request = rewrite_request(sentence, matches)
-    if request and not has_foul_language(request):
-        return spans, request
-    pieces = []
-    cursor = 0
-    pending = ""
-    for start, end, word in matches:
-        before, after = pending + sentence[cursor:start], sentence[end:]
-        pending = ""
-        direct = re.search(r"\byou(?: are|['’]re)? (?:such )?(?:an? )?(?:(?:so|really|very|stupid) )?$", before, re.I)
-        command = re.search(r"\bstop being (?:an? )?$", before, re.I)
-        question = re.search(r"\b(why|where|when|how|who|what) the $", before, re.I)
-        addressing = re.match(r" +(off|you)\b", after, re.I)
-        modifier = re.match(r" +(?!(?:and|but|for|if|at|in|on|to|with|about|from|by|of|as|because|is|was|are|again|today)\b)\w", after, re.I)
-        complaint = re.search(r"\b(this|that|it)(?: (?:is|was)|['’]s) (?:(?:total|complete|utter|absolute|a piece of|a load of) )?$", before, re.I)
-        evaluation = re.search(r"\b(is|was|are|were|sounds?|looks?|seems?|feels?) (?:an? |really |so |a piece of )?$", before, re.I)
-        expletive = word.startswith("f") and not word.endswith(("er", "ers", "face", "wit", "head"))
-        personal_question = re.search(r"\b(?:why )?are you (?:such )?(?:an? )?(?:so )?$", before, re.I)
-        indifference = re.search(r"\b(?:don['’]t|do not) give a $", before, re.I)
-        third_person = re.search(r"\b(he|she|they) (?:is|are) (?:such )?(?:an? )?$", before, re.I)
-        if personal_question and not modifier:
-            before = before[:personal_question.start()]
-            replacement = "could you explain your reasoning"
-        elif indifference:
-            before = before[:indifference.start()]
-            if about := re.match(r" +about\b", after, re.I):
-                end += about.end()
-                replacement = "would prefer to deprioritize"
-            else:
-                replacement = "have other priorities"
-        elif third_person and not modifier:
-            before = before[:third_person.start()]
-            pronoun = {"he": "his", "she": "her", "they": "their"}[third_person[1].lower()]
-            replacement = f"I disagree with {pronoun} approach"
-        elif question:
-            before = before[:question.start()]
-            replacement = question[1]
-        elif word.startswith("what ") or word == "wtf":
-            replacement = "what" if after.startswith(" ") else "what happened"
-        elif word.startswith("shut ") or word == "stfu":
-            replacement = "please let me finish"
-        elif word.startswith("pissed"):
-            replacement = "frustrated"
-        elif word.startswith(("go to ", "screw ", "piss ")):
-            replacement = "please give me some space"
-        elif expletive and addressing:
-            end += len(addressing.group())
-            replacement = "please give me some space"
-        elif word in {"damn", "damned"} or (expletive and word.endswith(("ing", "in"))):
-            if after.startswith(" "):
-                pending = before
-                cursor = end + 1
-                continue
-            replacement = "unfortunately" if after.startswith(",") else "this is frustrating"
-        elif command:
-            before = before[:command.start()]
-            replacement = "please reconsider your approach"
-        elif direct and word == "stupid" and modifier and FOUL_LANGUAGE.match(after.lstrip()):
-            pending = before
-            cursor = end + 1
-            continue
-        elif word.endswith("ed") and expletive:
-            if up := re.match(r" +up\b", after, re.I):
-                end += up.end()
-                replacement = "mistaken" if evaluation else "made a mistake"
-            else:
-                replacement = "in trouble"
-        elif re.search(r", (?:you |you are )?$", before, re.I) and not after.strip(" .!?") and not expletive:
-            before = before[:before.rindex(",")]
-            replacement = ""
-        elif direct and (not modifier or word != "stupid"):
-            before = before[:direct.start()]
-            replacement = "I disagree with your approach"
-        elif complaint and not modifier:
-            before = before[:complaint.start()]
-            subject = complaint[1].lower()
-            replacement = f"I have concerns about {subject}"
-        elif evaluation and not modifier:
-            before = before[:evaluation.start()]
-            replacement = evaluation[1] + " worth revisiting"
-        elif expletive and not before:
-            replacement = "I have concerns about" if modifier else "this is frustrating"
-        elif word in {"stupid", "crappy"} or word.endswith("tty"):
-            replacement = "questionable" if modifier else "unhelpful"
-        elif re.search(r"\b(?:this|that|the|your|my|their|our) $", before, re.I):
-            if re.match(r" +(?:still |already )?(?:needs|done|finished|fixed|completed|resolved|was|is|must|has|should|will|can|takes|does|works|keeps|immediately|now|asap)\b", after, re.I):
-                replacement = "task"
-            elif modifier:
-                pending = before
-                cursor = end + 1
-                continue
-            else:
-                replacement = "issue"
-        elif re.search(r"\ban? $", before, re.I):
-            before = re.sub(r"\ban $", "a ", before, flags=re.I)
-            replacement = "questionable" if modifier else "person I disagree with"
-        elif modifier:
-            replacement = "questionable"
-        elif not before.strip():
-            if after.startswith(","):
-                replacement = "unfortunately"
-            elif word.startswith(("sh", "bull", "horse", "crap", "damn")):
-                replacement = "let’s take another look at this"
-            else:
-                replacement = "let’s keep the discussion respectful"
-        elif word.endswith("s"):
-            replacement = "people I disagree with"
-        else:
-            replacement = "a concern"
-        if not pieces and not before:
-            replacement = replacement[:1].upper() + replacement[1:]
-        pieces.extend((before, replacement))
-        cursor = end
-    pieces.append(pending + sentence[cursor:])
-    result = "".join(pieces)
-    result = result[:1].upper() + result[1:]
-    return spans, result
+    return spans, rewrite_sentence(sentence, matches)
 
 
 class Finding(BaseModel):
@@ -226,20 +111,31 @@ def model_findings(text, refs):
     return Result.model_validate_json(response.json()["choices"][0]["message"]["content"]).violations
 
 
+# Retain separators verbatim when the dedicated rewrite endpoint receives a whole message.
+SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+|[\r\n]+")
+
+
 def rewrite_text_for_compliance(text: str, policy_context: str | None = None) -> str:
     if SECRET.search(text):
         return SECRET_REWRITE
     if has_foul_language(text):
-        return conduct_suggestion(text)[1]
+        parts = []
+        cursor = 0
+        for boundary in SENTENCE_BREAK.finditer(text):
+            parts.append(conduct_suggestion(text[cursor:boundary.start()])[1])
+            parts.append(boundary.group())
+            cursor = boundary.end()
+        parts.append(conduct_suggestion(text[cursor:])[1])
+        return "".join(parts)
     for _, pattern, _, _, rewrite in RULES:
         if pattern.search(text):
             return rewrite
-    return "I will confirm the details through the approved review process."
+    return text
 
 
 def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, department: str | None = None,
                  preview: bool = False) -> ComplianceReport:
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
+    sentences = [s.strip() for s in SENTENCE_BREAK.split(text) if s.strip()]
     violations = []
     refs = {r.id: r for r in store.retrieve(text, 6, department)}
     flagged = set()

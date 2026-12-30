@@ -1,4 +1,4 @@
-import { applyRewrite, type ComplianceReport, type RewriteResponse, type Violation } from "@complylens/shared";
+import { applyRewrite, polishTone, type ComplianceReport, type RewriteResponse, type Violation } from "@complylens/shared";
 
 const FAB_ID = "complylens-fab";
 const TOOLTIP_ID = "complylens-tooltip";
@@ -497,7 +497,7 @@ function violationCard(violation: Violation) {
     background: "rgba(236,253,245,.9)",
     color: "#047857"
   });
-  const rewriteTitle = createElement("strong", { text: "Suggested rewrite" });
+  const rewriteTitle = createElement("strong", { text: violation.polishedOnDevice ? "Suggested rewrite · On-device AI" : "Suggested rewrite" });
   setStyles(rewriteTitle, { display: "block", marginBottom: "4px" });
   const rewriteText = createElement("span", { text: violation.rewrite });
   setStyles(rewriteText, { lineHeight: "1.5" });
@@ -656,7 +656,8 @@ async function scanDraft(preview = false) {
   }
   renderTooltip("loading");
   try {
-    const report = await analyzeDraft(snapshot.combined, preview);
+    const initial = await analyzeDraft(snapshot.combined, preview);
+    const report = preview ? initial : await polishTone(initial);
     if (id !== generation || getCompose() !== draftOwner || snapshot.combined !== getDraftSnapshot().combined) return;
     latestReport = report;
     updateHighlights();

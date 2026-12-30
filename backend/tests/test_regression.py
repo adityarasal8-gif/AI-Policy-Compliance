@@ -285,3 +285,64 @@ def test_dense_retrieval_when_configured():
     assert store.dense.shape == (store.chunk_count, 384)
     matches = store.retrieve("Email passwords to the contractor")
     assert matches[0].section.startswith("Policy 3.1")
+
+OBSERVATION = "you seeing this idiot doing whatever the hell he wants"
+SUGGESTION = "Have you noticed that he is doing whatever he wants?"
+
+
+@pytest.mark.parametrize(("original", "expected"), [
+    (OBSERVATION, SUGGESTION),
+    ("Are you seeing this idiot doing whatever the hell she wants?",
+     "Have you noticed that she is doing whatever she wants?"),
+    ("you seeing these idiots doing whatever the hell they want",
+     "Have you noticed that they are doing whatever they want?"),
+    ("Did you see that asshole ignoring our deadline again?",
+     "Did you notice that person ignoring our deadline again?"),
+    ("This idiot keeps changing the schedule without telling us.",
+     "I’m concerned that this person keeps changing the schedule without telling us."),
+    ("Why the hell is this moron ignoring my emails?", "Why is this person ignoring my emails?"),
+    ("This idiot didn't send the fucking report to Maya by 5 PM",
+     "I’m concerned that this person didn't send the report to Maya by 5 PM."),
+    ("I am sick of this idiot messing up the damn report",
+     "I’m concerned about this person messing up the report."),
+    ("Stop being a fucking idiot and send the report before noon", "Please send the report before noon."),
+    ("How the hell do we fix this shit?", "How do we fix this issue?"),
+    ("You are an idiot for sending the wrong file", "I have concerns about sending the wrong file."),
+    ("Don't let that idiot access my account", "Don't let that person access my account."),
+    ("Could you tell this idiot to stop changing the agenda?",
+     "Could you please ask this person to stop changing the agenda?"),
+    ("You're not an idiot.", "I respect your judgment."),
+    ("That idiot didn't review invoice 8472.", "I’m concerned that the person didn't review invoice 8472."),
+    ("She is a fucking idiot who never listens.", "I’m concerned that she never listens."),
+    ("Who the hell approved this crap?", "Who approved this material?"),
+    ("What the fuck is wrong with you?", "Could you explain your reasoning?"),
+    ("Alex is an idiot.", "I have concerns about Alex’s approach."),
+])
+def test_sentence_rewrites(original, expected):
+    assert analyzer.rewrite_text_for_compliance(original) == expected
+    assert not analyzer.has_foul_language(expected)
+    assert analyzer.rewrite_text_for_compliance(expected) == expected
+
+
+def test_preserve_message_and_highlights_across_channels(monkeypatch, pair_device):
+    import time
+    monkeypatch.setattr(main, "verify_token", lambda uid: {"uid": uid, "exp":time.time()+3600})
+    owner = {"Authorization":"Bearer tone-test"}
+    token = client.post("/extension/connect", headers=owner).json()["token"]
+    _, signed = pair_device(client, token)
+    draft = "Hi Maya,\n\n" + OBSERVATION + "\nPlease confirm by Friday."
+    data = {"text":draft}
+    standalone = client.post("/rewrite", headers=owner, json=data).json()["rewrite"]
+    assert standalone == draft.replace(OBSERVATION, SUGGESTION)
+    for report in [
+        client.post("/analyze", headers=owner, json=data).json(),
+        client.post("/analyze", headers=owner, json=dict(data, preview=True)).json(),
+        client.post("/analyze", **signed(data)).json(),
+        client.post("/analyze-upload", headers=owner, files={"file":("draft.txt",draft.encode())}).json()["report"],
+    ]:
+        assert report["status"] == "review"
+        finding, = report["violations"]
+        assert finding["quote"] == OBSERVATION and finding["rewrite"] == SUGGESTION
+        assert [OBSERVATION[a:b] for a,b in finding["highlights"]] == ["idiot", "the hell"]
+        assert draft.replace(finding["quote"], finding["rewrite"]) == standalone
+    assert not client.post("/analyze", headers=owner, json={"text":standalone}).json()["violations"]

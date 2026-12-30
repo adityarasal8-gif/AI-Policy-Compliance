@@ -35,6 +35,7 @@ export type Violation = {
   ruleText: string;
   explanation: string;
   rewrite: string;
+  polishedOnDevice?: boolean;
   citation?: PolicyReference;
   status?: "open" | "dismissed" | "safe" | "resolved";
 };

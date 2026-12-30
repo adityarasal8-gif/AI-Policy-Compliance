@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowUp, BarChart3, CheckCircle2, Database, Download, Fi
 import { Link } from "react-router-dom";
 import {
   applyRewrite,
+  polishTone,
   type ComplianceReport,
   type Violation
 } from "@complylens/shared";
@@ -122,16 +123,18 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
       if (selectedFile) {
         const result = await analyzeUploadedDocument(selectedFile, 0.62, department, team);
         if (id !== revision.current) return;
+        const refined = await polishTone(result.report);
+        if (id !== revision.current) return;
         setSelectedFile(null);
         setOriginalText(result.text);
         setDraft(result.text);
-        setReport(result.report);
+        setReport(refined);
         setHasRun(true);
         setActiveId(result.report.violations[0]?.id ?? "");
         return;
       }
 
-      const nextReport = await analyzeDocument({ text: draft, documentName, threshold: 0.62, department, team });
+      const nextReport = await analyzeDocument({ text: draft, documentName, threshold: 0.62, department, team }).then(polishTone);
       if (id !== revision.current) return;
       setOriginalText(draft);
       setReport(nextReport);
@@ -453,7 +456,7 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                         <p>{violation!.explanation}</p>
                         <details><summary>Evidence</summary><p>{violation!.ruleText}</p></details>
                         <div className="rewrite-box">
-                          <strong>Suggested rewrite</strong>
+                          <strong>Suggested rewrite{violation!.polishedOnDevice && " · On-device AI"}</strong>
                           <span>{violation!.rewrite}</span>
                         </div>
                         <button disabled={stale} onClick={() => applyViolationRewrite(violation!)} type="button">
