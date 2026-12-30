@@ -126,3 +126,13 @@ def test_replacement_and_disconnect(store, pair_device):
     assert client.post("/analyze", **original({"text":"Old"})).status_code == 401
     assert client.post("/extension/disconnect", **new({}, "/extension/disconnect")).is_success
     assert client.post("/analyze", **new({"text":"Revoked"})).status_code == 401
+
+
+def test_first_write_can_disable_starters(store):
+    policies = client.get("/policies", headers=owner).json()
+    assert len(policies) == 5
+    for row in policies:
+        result = client.patch("/policies/" + row["id"], headers=owner, json={"enabled": False})
+        assert result.is_success and result.json()["enabled"] is False
+    assert client.get("/me", headers=owner).json()["policyChunks"] == 0
+    assert all(not p["enabled"] for p in client.get("/policies", headers=owner).json())

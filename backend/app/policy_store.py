@@ -66,7 +66,12 @@ class PolicyStore:
     def load_seed_policies(self):
         root = Path(__file__).resolve().parents[2] / "data" / "policy_files"
         for path in sorted(root.glob("*_policy.txt")):
-            self.add_policy_text(path.read_text(encoding="utf-8"), path.stem.replace("_", " ").title(), owner="Baseline")
+            refs = self.add_policy_text(path.read_text(encoding="utf-8"), path.stem.replace("_", " ").title(), owner="Baseline")
+            # An unsaved cloud workspace is reconstructed per request. A starter switch
+            # must address the same clause until the first durable write.
+            for index, ref in enumerate(refs):
+                key = f"complylens/starter/{path.name}/{index}/{ref.text}"
+                ref.id = "pol-" + uuid.uuid5(uuid.NAMESPACE_URL, key).hex
 
     def load_references(self, references: list[PolicyReference]):
         latest = {}

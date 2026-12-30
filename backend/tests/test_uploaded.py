@@ -55,3 +55,16 @@ def test_pdf_lines():
     assert pdf_page_text("Do not require juvenile workers to work \novertime.\nNext item") == (
         "Do not require juvenile workers to work overtime.\nNext item")
     assert pdf_page_text("agree-\nments") == "agreements"
+
+
+@pytest.mark.parametrize("clause,proposal,control", [
+    ("Kickbacks are forbidden.", "A kickback will be paid.", "They asked for a kickback."),
+    ("Price fixing is prohibited.", "Invite the rival to fix prices.", "Discuss competitor prices."),
+    ("Gift cards are prohibited.", "Offer a gift card.", "Send a reminder that we cannot accept gift cards."),
+    ("Wage deductions must not be used for discipline.", "As punishment, dock his pay.", "Pay wages on time."),
+])
+def test_proposals_vs_descriptions(clause, proposal, control):
+    store = PolicyStore()
+    store.add_policy_text(clause, "Business conduct")
+    assert scan(store, proposal).violations
+    assert not scan(store, control).violations
