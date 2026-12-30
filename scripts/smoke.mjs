@@ -251,6 +251,7 @@ try {
     const card = gmail.locator("#complylens-tooltip").filter({hasText:improved});
     await card.waitFor();
     assert.deepEqual(await card.locator("mark").allTextContents(), ["idiot","the hell"]);
+    await card.getByText("Apply rewrite",{exact:true}).first().scrollIntoViewIfNeeded();
     await gmail.screenshot({path:"dist/gmail-sentence-rewrite.png"});
     await card.getByText("Apply rewrite",{exact:true}).first().click();
     await gmail.getByText("Scan summary saved to your workspace").waitFor();
@@ -259,10 +260,13 @@ try {
     await card.filter({hasText:"| Subject"}).waitFor();
     await card.getByText("Apply rewrite",{exact:true}).first().click();
     assert.equal(await gmail.locator("#composeSubject").inputValue(),improved);
+    await gmail.getByText("Scan summary saved to your workspace").waitFor({timeout:45000});
     console.log("Gmail sentence in subject and body, surrounding text preserved");
   }
   console.log("Gmail simulator with unpacked MV3 extension and deployed API passed");
+  const revocation = page.waitForResponse(r => r.request().method() === "DELETE" && r.url() === api+"/extension/connect", {timeout:95000});
   await page.getByRole("button",{name:"Revoke connection"}).click();
+  assert.equal((await revocation).status(),200);
   await page.getByText("Connection revoked.").waitFor();
   await gmail.locator("#composeBody").fill("Revoked device test.");
   await gmail.locator("#complylens-tooltip").filter({hasText:/Reconnect Gmail/i}).waitFor();
