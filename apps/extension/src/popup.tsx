@@ -34,29 +34,34 @@ function Popup() {
     if (!state?.report) throw new Error(state?.error || "Draft changed. Scan again.");
     setReport(state.report);
   }
+  const paired=expiry > Date.now()/1000;
   return <main className="scan-popup">
-    <h2>ComplyLens · Gmail</h2>
-    {expiry > Date.now()/1000 && <p>Device paired until {new Date(expiry*1000).toLocaleDateString()}. Scan to verify access.</p>}
+    <header><img src="/favicon.svg" width="27" height="27" alt="" /><h2>ComplyLens</h2><span>Gmail</span></header>
+    {paired ? <p className="paired">Device paired until {new Date(expiry*1000).toLocaleDateString()}</p> :
+      <section>
+    <strong>Connect your workspace</strong>
     <p>Get a single-use code in <a target="_blank" rel="noreferrer" href="https://capgemini-buildathon.web.app/settings#gmail">Settings → Gmail</a>. Pair only on a trusted Chrome profile.</p>
     <input type="password" value={key} onChange={e => setKey(e.target.value.trim())} placeholder="Paste pairing code" aria-label="Pairing code" />
     <button disabled={busy || !/^clx_[0-9a-f]{64}\.[\w-]{43}$/.test(key)} onClick={() => run(async () => {
       await device("pair", key);
       setKey(""); setNotice("Paired. Open a draft to scan.");
     })}>Pair device</button>
-    <p>Checks send the subject and body to ComplyLens. Use sample drafts only. Manual scans and rescans after a rewrite save a summary. Live previews are temporary.</p>
+    </section>}
+    {paired && <>
     <button disabled={busy} onClick={() => run(scan)}>Scan current draft</button>
-    <button disabled={busy} onClick={() => run(async () => {
+    <button className="secondary" disabled={busy} onClick={() => run(async () => {
       if (expiry <= Date.now()/1000) throw new Error("Pair this device first.");
       await message("live", {enabled:true});
       await chrome.storage.session.set({live:true});
       setNotice("Live checks enabled in this Gmail tab until reload.");
     })}>Enable live checks in this tab</button>
-    <button disabled={busy} onClick={() => run(async () => {
-      setExpiry(0);
-      await device("forget");
+    <button className="plain" disabled={busy} onClick={() => run(async () => {
+      try { await device("forget"); } finally { setExpiry(0); }
       await message("live", {enabled:false}).catch(() => undefined);
       setReport(null); setNotice("Disconnected. Checks stopped.");
     })}>Disconnect device</button>
+    </>}
+    <small>Use sample drafts only. Scans send the subject and body to ComplyLens. Manual scans and rescans save a summary. Live previews are temporary.</small>
     <p role="status">{busy ? "Working…" : notice}</p>
     {report && <section>
       <strong>{report.status} · {report.score}%</strong>
@@ -67,7 +72,7 @@ function Popup() {
         <p>{v.explanation}</p><strong>Suggested rewrite{v.polishedOnDevice && " · On-device AI"}</strong><p>{v.rewrite}</p>
         <button disabled={busy} onClick={() => run(async () => {
           const result = await message("applyCurrentRewrite",{id:v.id});
-          if (!result?.ok) throw new Error("Draft changed or formatted. Rescan or edit manually.");
+          if (!result?.ok) throw new Error(result?.error || "Draft changed. Rescan to refresh.");
           const state = await message("getSnapshot");
           setReport(state.report); setNotice(state.error || "Rewrite applied.");
         })}>Apply rewrite</button>

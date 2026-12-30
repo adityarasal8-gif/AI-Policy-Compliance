@@ -1,0 +1,80 @@
+::highlight(complylens-violations) {
+  background-color:#fff0cd;
+  text-decoration:underline #c56712;
+  color:#873902;
+}
+#complylens-fab, #complylens-tooltip {
+  all:initial;
+  position:fixed;
+  z-index:2147483646;
+  box-sizing:border-box;
+  font:13px/1.48 "Segoe UI",Arial,sans-serif;
+  color:#19233a;
+  background:white;
+  direction:ltr;
+}
+#complylens-fab {
+  width:34px;
+  height:34px;
+  border-radius:50%;
+  cursor:pointer;
+  background:#4641c5;
+  box-shadow:0 2px 6px #23206030,0 0 0 2px white;
+}
+#complylens-fab:hover,#complylens-fab[aria-expanded=true]{background:#342f9e}
+#complylens-fab .cl-logo {width:27px;height:27px}
+#complylens-tooltip {
+  border:1px solid #dfe4ef;
+  border-radius:16px;
+  box-shadow:0 8px 32px #1f31541c,0 2px 6px #1f315409;
+  overflow:hidden;
+  flex-direction:column;
+  overflow-wrap:anywhere;
+}
+#complylens-tooltip * {box-sizing:border-box; font:inherit; text-align:left; margin:0; padding:0; color:inherit}
+#complylens-tooltip header, #complylens-tooltip footer,
+#complylens-tooltip .cl-actions, #complylens-tooltip .cl-finding {
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+#complylens-tooltip header {border-bottom:1px solid #e9ecf3;padding:12px 14px 12px 16px}
+#complylens-tooltip .cl-logo {background:#4641c5;width:26px;height:26px;padding:2px;border-radius:50%}
+#complylens-tooltip strong {font-weight:600}
+#complylens-tooltip header strong {font-size:15px;letter-spacing:-.35px;margin-right:auto}
+#complylens-tooltip .cl-score {color:#086748;background:#ebfaf3;padding:2px 9px;border-radius:20px;font-weight:600}
+#complylens-tooltip .review {color:#91490b;background:#fff4db}
+#complylens-tooltip .blocked,#complylens-tooltip [role=alert] {color:#ac2a34}
+#complylens-tooltip section {overflow-y:auto;overscroll-behavior:contain;min-height:0;scrollbar-width:thin}
+#complylens-tooltip article,#complylens-tooltip section>p {padding:16px 18px}
+#complylens-tooltip article+article {border-top:1px solid #e2e6f0}
+#complylens-tooltip .cl-finding {flex-wrap:wrap;font-size:14px}
+#complylens-tooltip mark {border-radius:5px;color:#88440a;background:#ffefca;padding:1px 6px;font-weight:600}
+#complylens-tooltip p {margin-top:6px;color:#495872}
+#complylens-tooltip details {margin-top:8px;font-size:12px;color:#64728a}
+#complylens-tooltip summary {display:list-item;cursor:pointer}
+#complylens-tooltip summary:hover {color:#423db4}
+#complylens-tooltip .cl-proposal {margin-top:14px;background:#f2f9f6;padding:10px 12px;border-radius:9px;white-space:pre-wrap;user-select:text}
+#complylens-tooltip .cl-proposal strong {display:block;margin-bottom:3px;color:#12674c;font-size:12px}
+#complylens-tooltip .cl-proposal div {font-size:14px;line-height:1.45;color:#123d34}
+#complylens-tooltip .cl-actions {margin-top:14px;flex-wrap:wrap}
+#complylens-tooltip button {
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  flex:1 0 auto;padding:8px 10px;cursor:pointer;
+  font:600 12.5px/1.35 "Segoe UI",Arial,sans-serif;
+  background:white;color:#4540b0;border:1px solid #dcdff0;border-radius:8px;
+}
+#complylens-tooltip button:hover {background:#f4f4ff}
+#complylens-tooltip .cl-primary {background:#4843c8;border-color:#4843c8;color:white}
+#complylens-tooltip .cl-primary:hover {background:#3934ab}
+#complylens-tooltip button:disabled {opacity:.6;cursor:wait}
+#complylens-tooltip .cl-icon {width:16px;height:16px}
+#complylens-tooltip header button,#complylens-tooltip footer button {
+  flex:none;border:0;padding:5px;background:transparent;color:#53617a
+}
+#complylens-tooltip header button:hover,#complylens-tooltip footer button:hover {background:#f0f2f8}
+#complylens-tooltip button:focus-visible,#complylens-fab:focus-visible {outline:2px solid #635df6;outline-offset:2px}
+#complylens-tooltip small {display:block;color:#65728a;font-size:11.5px;line-height:1.4}
+#complylens-tooltip article small:not(:empty) {margin-top:8px}
+#complylens-tooltip footer {justify-content:space-between;border-top:1px solid #e9ecf3;padding:9px 13px 9px 18px}
+#complylens-tooltip footer button {margin-left:auto}

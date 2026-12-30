@@ -1,3 +1,6 @@
+/// <reference types="vite/client" />
+import { indexBody } from "./editor";
+import panelCss from "./panel.css?inline";
 import { applyRewrite, editError, semanticEdit, type ComplianceReport, type RewriteResponse, type Violation } from "@complylens/shared";
 
 const FAB_ID = "complylens-fab";
@@ -5,8 +8,7 @@ const TOOLTIP_ID = "complylens-tooltip";
 
 const AUTO_SCAN_IDLE_MS = 900;
 const PANEL_MIN_WIDTH = 260;
-const PANEL_MAX_WIDTH = 360;
-const PANEL_MIN_HEIGHT = 240;
+const PANEL_MAX_WIDTH = 346;
 const PANEL_GAP = 16;
 
 type DraftSnapshot = {
@@ -94,7 +96,7 @@ function initialize() {
     if (message?.type === "applyCurrentRewrite") {
       const violation = latestReport?.violations.find(v => v.id === message.id);
       if (!violation) { sendResponse({ok:false}); return false; }
-      void applyViolationRewrite(violation).then(ok => sendResponse({ok}));
+      void applyViolationRewrite(violation).then(ok => sendResponse({ok,error:lastError}));
       return true;
     }
     return false;
@@ -105,13 +107,7 @@ function injectStyles() {
   if (document.getElementById("complylens-styles")) return;
   const style = document.createElement("style");
   style.id = "complylens-styles";
-  style.textContent = `
-    ::highlight(complylens-violations) {
-      background-color: rgba(254, 226, 226, 0.6);
-      text-decoration: underline wavy #ef4444;
-      color: #991b1b;
-    }
-  `;
+  style.textContent = panelCss;
   document.head.appendChild(style);
 }
 
@@ -142,7 +138,8 @@ function setSubjectText(text: string) {
   if (!subject) return false;
   subject.focus();
   subject.select();
-  return document.execCommand("insertText", false, text);
+  document.execCommand("insertText", false, text);
+  return subject.value === text;
 }
 
 function getComposeText() {
@@ -151,22 +148,7 @@ function getComposeText() {
 
 function replaceQuoteInCompose(quote: string, rewrite: string) {
   const compose = getCompose();
-  if (!compose) return false;
-  const walker = document.createTreeWalker(compose, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const index = node.textContent?.indexOf(quote) ?? -1;
-    if (index < 0) continue;
-    const range = new Range();
-    range.setStart(node,index);
-    range.setEnd(node,index+quote.length);
-    compose.focus();
-    const selection = window.getSelection();
-    if (!selection) return false;
-    selection.removeAllRanges();
-    selection.addRange(range);
-    return document.execCommand("insertText", false, rewrite);
-  }
-  return false;
+  return !!compose && indexBody(compose).replace(quote,rewrite);
 }
 
 function getDraftSnapshot(): DraftSnapshot {
@@ -271,22 +253,12 @@ function ensureFab() {
 
   fab = createElement("button", { id: FAB_ID }) as HTMLButtonElement;
   fab.setAttribute("aria-label", "Scan this Gmail draft with ComplyLens");
-  fab.textContent = "CL";
-  setStyles(fab, {
-    position: "fixed",
-    zIndex: "2147483647",
-    width: "46px",
-    height: "46px",
-    border: "0",
-    borderRadius: "999px",
-    background: "linear-gradient(135deg,#1e3a8a,#6366f1 55%,#22c55e)",
-    color: "#fff",
-    font: "800 12px 'Geist', Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-    letterSpacing: "0.06em",
-    boxShadow: "0 18px 40px rgba(79,70,229,.28)",
-    cursor: "pointer",
-    display: "none"
-  });
+  fab.title = "Check draft with ComplyLens";
+  fab.type = "button";
+  fab.append(icon("brand"));
+  fab.setAttribute("aria-controls",TOOLTIP_ID);
+  fab.setAttribute("aria-expanded","false");
+  fab.style.display="none";
   fab.addEventListener("click", () => togglePanel());
   document.body.appendChild(fab);
   return fab;
@@ -296,26 +268,15 @@ function ensureTooltip() {
   let tooltip = document.getElementById(TOOLTIP_ID);
   if (tooltip) return tooltip;
 
-  // Render a persistent side panel instead of a small tooltip over the compose box.
   tooltip = createElement("aside", { id: TOOLTIP_ID });
-  setStyles(tooltip, {
-    position: "fixed",
-    zIndex: "2147483647",
-    width: "360px",
-    top: "72px",
-    left: "16px",
-    height: "calc(100vh - 96px)",
-    padding: "14px",
-    border: "1px solid rgba(148,163,184,.14)",
-    borderRadius: "12px",
-    background: "linear-gradient(160deg, rgba(255,255,255,.98), rgba(248,250,252,.96))",
-    color: "#0f172a",
-    font: "13px 'Geist', Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-    boxShadow: "0 20px 46px rgba(15,23,42,.12)",
-    backdropFilter: "blur(6px)",
-    display: "none",
-    overflowY: "auto",
-    maxHeight: "calc(100vh - 32px)"
+  tooltip.setAttribute("aria-label","ComplyLens draft review");
+  tooltip.style.display="none";
+  tooltip.addEventListener("keydown",event=>{
+    if (event.key==="Escape") {
+      event.stopPropagation();
+      hideTooltip();
+      ensureFab().focus();
+    }
   });
   document.body.appendChild(tooltip);
   return tooltip;
@@ -323,16 +284,14 @@ function ensureTooltip() {
 
 function hideTooltip() {
   ensureTooltip().style.display = "none";
+  ensureFab().setAttribute("aria-expanded","false");
 }
 
 function togglePanel() {
   const panel = ensureTooltip();
-  if (panel.style.display === "block") {
-    panel.style.display = "none";
+  if (panel.style.display === "flex") {
+    hideTooltip();
   } else {
-    panel.style.display = "block";
-    positionTooltip();
-    // Refresh scan when opening the panel
     void scanDraft();
   }
 }
@@ -346,26 +305,9 @@ function updateHighlights() {
     return;
   }
 
-  const ranges: Range[] = [];
-  for (const top of latestReport.violations) {
-    if (isSubjectViolation(top) || !top.quote.trim()) continue;
-    const quote = top.quote.trim();
-    const walker = document.createTreeWalker(compose, NodeFilter.SHOW_TEXT);
-    let node: Node | null = walker.nextNode();
-    while (node) {
-      const text = node.textContent ?? "";
-      const spans = top.highlights?.length ? top.highlights : [[0, quote.length]];
-      for (let index = text.indexOf(quote); index >= 0; index = text.indexOf(quote, index + quote.length)) {
-        for (const [start,end] of spans) {
-          const range = new Range();
-          range.setStart(node, index + start);
-          range.setEnd(node, index + end);
-          ranges.push(range);
-        }
-      }
-      node = walker.nextNode();
-    }
-  }
+  const body = indexBody(compose);
+  const ranges = latestReport.violations.flatMap(v =>
+    isSubjectViolation(v) ? [] : body.highlights(v.quote,v.highlights ?? []));
 
   if (ranges.length > 0) {
     const highlight = new Highlight(...ranges);
@@ -387,15 +329,15 @@ function positionFab() {
   const rect = anchor.getBoundingClientRect();
   fab.style.display = "grid";
   fab.style.placeItems = "center";
-  fab.style.left = `${Math.max(16, rect.right - 56)}px`;
-  fab.style.top = `${Math.max(16, rect.bottom - 56)}px`;
+  fab.style.left = `${Math.max(16, Math.min(innerWidth - 42,rect.right - 46))}px`;
+  fab.style.top = `${Math.max(16, Math.min(innerHeight - 42,rect.bottom - 88))}px`;
 
-  if (ensureTooltip().style.display === "block") {
+  if (ensureTooltip().style.display === "flex") {
     positionTooltip();
   }
 }
 
-function positionTooltip(_quote?: string, _source: "Subject" | "Body" = "Body") {
+function positionTooltip() {
   const panel = ensureTooltip();
   const anchor = getComposeAnchor();
   if (!anchor) return;
@@ -419,39 +361,51 @@ function positionTooltip(_quote?: string, _source: "Subject" | "Body" = "Body") 
   const available = side === "right" ? rightSpace : leftSpace;
   const width = Math.min(PANEL_MAX_WIDTH, available);
 
-  if (width < 220) {
-    setStyles(panel, {left:"8px", top:"10px", width:"min(360px,calc(100vw - 16px))", height:"55vh"});
-
-    return;
-  }
-
-  panel.style.width = `${width}px`;
-  panel.style.right = "auto";
-
-  const left = side === "right"
-    ? rect.right + PANEL_GAP
-    : rect.left - PANEL_GAP - width;
-
-  panel.style.left = `${Math.max(8, left)}px`;
-
-  const top = Math.max(16, rect.top);
-  const height = Math.max(PANEL_MIN_HEIGHT, window.innerHeight - top - PANEL_GAP);
-  panel.style.top = `${top}px`;
-  panel.style.height = `${height}px`;
+  const floating = width < PANEL_MIN_WIDTH;
+  const top = floating ? 8 : Math.max(8, Math.min(rect.top,innerHeight-380));
+  const left = floating ? 8 : side === "right" ? rect.right + PANEL_GAP : rect.left - PANEL_GAP - width;
+  setStyles(panel, {
+    width: floating ? "min(346px,calc(100vw - 16px))" : width+"px",
+    left: Math.max(8,left)+"px", top:top+"px",
+    maxHeight: floating ? "min(65vh,480px)" : (innerHeight-top-10)+"px"
+  });
 }
 
-function actionButton(label: string, accent = false) {
-  const button = createElement("button", { text: label }) as HTMLButtonElement;
-  setStyles(button, {
-    minHeight: "34px",
-    padding: "0 12px",
-    border: accent ? "0" : "1px solid rgba(148,163,184,.24)",
-    borderRadius: "999px",
-    background: accent ? "linear-gradient(135deg,#4f46e5,#6d5dfc)" : "rgba(248,250,252,.94)",
-    color: accent ? "#fff" : "#0f172a",
-    fontWeight: "800",
-    cursor: "pointer"
-  });
+const symbols = {
+  brand:"M20.5 20.5 26.5 26.5 M23 14A9 9 0 1 1 5 14A9 9 0 1 1 23 14",
+  close:"M6 6l12 12M18 6 6 18",
+  refresh:"M20 5v6h-6 M20 11a8 8 0 1 0-.6 5",
+  check:"m5 12 4 4 10-10",
+  sparkle:"m10 4 2.1 6L18 12l-5.9 2L10 20l-2.1-6L2 12l5.9-2Z M19 2v6m-3-3h6"
+};
+
+function icon(name:keyof typeof symbols) {
+  const ns="http://www.w3.org/2000/svg";
+  const svg=document.createElementNS(ns,"svg");
+  const brand=name==="brand";
+  svg.setAttribute("viewBox",brand?"0 0 32 32":"0 0 24 24");
+  svg.setAttribute("aria-hidden","true");
+  svg.setAttribute("class",brand?"cl-logo":"cl-icon");
+  svg.setAttribute("fill","none");
+  svg.setAttribute("stroke-linecap","round");
+  svg.setAttribute("stroke-linejoin","round");
+  svg.setAttribute("stroke-width",brand?"2.6":"1.8");
+  function draw(d:string,color:string) {
+    const path=document.createElementNS(ns,"path");
+    path.setAttribute("d",d);
+    path.setAttribute("stroke",color);
+    svg.append(path);
+  }
+  draw(symbols[name],brand?"white":"currentColor");
+  if (brand) draw("m10.2 14 2.6 2.6 5-5.3","#79f5d6");
+  return svg;
+}
+
+function actionButton(label:string,symbol?:keyof typeof symbols,primary=false) {
+  const button=createElement("button",{text:label});
+  button.type="button";
+  if (symbol) button.prepend(icon(symbol));
+  if (primary) button.className="cl-primary";
   return button;
 }
 
@@ -459,231 +413,169 @@ function isSubjectViolation(violation: Violation) {
   return Boolean(violation.quote) && latestSubject.includes(violation.quote);
 }
 
-function semanticOption(source:string, violation?:Violation) {
-  const box = createElement("div");
-  setStyles(box,{display:"grid",gap:"8px",marginTop:"8px",whiteSpace:"pre-wrap"});
-  const button = actionButton("Rewrite with AI");
-  const status = createElement("small");
-  const version = generation;
-  const owner = draftOwner;
-  const current = () => version === generation && owner === getCompose() &&
-      latestCombined === getDraftSnapshot().combined;
-  const scope = violation ? (violation.highlights?.length ? "this sentence" : "the policy suggestion") : (latestBody ? "the body" : "the subject");
-  status.textContent = "Shares "+scope+" with Groq. Use only non-sensitive text.";
-  async function run() {
-    if (!current()) return;
-    button.disabled=true;
-    try {
-      status.textContent="Rewriting…";
-      const proposal = await semanticEdit(source,async text=>
-        (await requestBackendViaPort<RewriteResponse>("rewrite",{text,consent:true})).rewrite,violation?.rewrite);
-      if (!current()) return;
-      status.textContent="AI rewrite · Groq";
-      const copy = createElement("span",{text:proposal});
-      const apply = actionButton("Apply AI edit",true);
-      apply.onclick=async event=>{
-        if (!event.isTrusted) return;
-        if (!current()) { status.textContent="Draft changed. Rescan first."; return; }
-        const subject = violation ? isSubjectViolation(violation) : !latestBody;
-        const quote = violation?.quote ?? source;
-        const ok = subject ? setSubjectText(latestSubject.replace(quote,()=>proposal))
-          : replaceQuoteInCompose(quote,proposal);
-        if (ok) await scanDraft();
-        else status.textContent="Cannot replace formatted text safely. Please edit manually.";
-      };
-      box.replaceChildren(status,copy,apply);
-    } catch (error) {
-      status.textContent=editError(error);
-    } finally { button.disabled=false; }
-  }
-  button.onclick=event=>{if (event.isTrusted) void run();};
-  box.append(button,status);
+function currentDraft() {
+  const current=getDraftSnapshot();
+  return getCompose()===draftOwner && latestSubject===current.subject && latestBody===current.body;
+}
+
+function showSuggestion(text:string,label:string) {
+  const box=createElement("div");
+  box.className="cl-proposal";
+  box.append(createElement("strong",{text:label}),createElement("div",{text}));
   return box;
 }
 
-function violationCard(violation: Violation) {
-  const wrap = createElement("div");
-  setStyles(wrap, { display: "grid", gap: "10px" });
+function editControls(violation?:Violation) {
+  const container=createElement("div");
+  const actions=createElement("div");
+  actions.className="cl-actions";
+  const note=createElement("small");
+  note.setAttribute("role","status");
+  const version=generation;
+  const current=()=>version===generation && currentDraft();
+  const scope=violation ? (violation.highlights?.length?"this sentence":"the policy suggestion") :
+    latestBody ? "the body" : "the subject";
+  const source=violation ? (violation.highlights?.length ? violation.quote : violation.rewrite) :
+    latestBody || latestSubject;
+  const allowed=latestReport && latestReport.status!=="blocked" && source.length<=1200 &&
+    !latestReport.violations.some(other=>other.id!==violation?.id && other.quote===violation?.quote);
+  const ai=actionButton("Rewrite with AI","sparkle");
+  const copy=actionButton("Copy text");
+  const apply=actionButton("Apply rewrite","check",true);
+  const back=actionButton("Back");
+  let proposal="";
 
-  const policyRef = createElement("div");
-  setStyles(policyRef, {
-    padding: "10px",
-    borderRadius: "14px",
-    background: "rgba(251,191,36,.14)",
-    color: "#92400e"
-  });
-  const policyTitle = createElement("strong", { text: violation.highlights?.length ? "Flagged wording" : "Policy reference" });
-  setStyles(policyTitle, { display: "block", marginBottom: "4px" });
-  const source = isSubjectViolation(violation) ? "Subject" : "Body";
-  const fullPolicyString = violation.violatedPolicy || `${violation.policyName} - ${violation.policySection}`;
-  const policyText = createElement("span", { text: `${fullPolicyString} | ${source}` });
-  policyRef.append(policyTitle, policyText);
-  for (const [start, end] of violation.highlights ?? []) {
-    const term = createElement("mark", {text: violation.quote.slice(start, end)});
-    setStyles(term, {display:"inline-block", marginLeft:"6px", padding:"2px 5px", background:"#fde68a", color:"#78350f"});
-    policyRef.append(term);
+  function render() {
+    actions.replaceChildren();
+    note.textContent="";
+    if (proposal) {
+      apply.lastChild!.textContent="Apply AI edit";
+      actions.append(apply,back);
+    } else {
+      apply.lastChild!.textContent="Apply rewrite";
+      if (violation) actions.append(apply);
+      if (allowed) {
+        actions.append(ai);
+        note.textContent="AI shares "+scope+" with Groq. Avoid sensitive text.";
+      } else if (!violation) note.textContent="Select a shorter passage on the website for AI editing.";
+    }
+    container.replaceChildren();
+    const text=proposal || violation?.rewrite;
+    if (text) container.append(showSuggestion(text,proposal?"AI rewrite · Groq":"Suggested rewrite"));
+    container.append(actions,note);
   }
 
-  const why = createElement("div");
-  setStyles(why, { padding: "10px", borderRadius: "14px", background: "rgba(248,250,252,.96)" });
-  const whyTitle = createElement("strong", { text: "Why this matters" });
-  setStyles(whyTitle, { display: "block", marginBottom: "4px" });
-  const whyText = createElement("span", { text: violation.explanation });
-  setStyles(whyText, { color: "#475569", lineHeight: "1.5" });
-  why.append(whyTitle, whyText);
+  back.onclick=()=>{proposal="";render();};
+  ai.onclick=async event=>{
+    if (!event.isTrusted || !current()) return;
+    ai.disabled=true;
+    note.textContent="Rewriting…";
+    try {
+      const next=await semanticEdit(source,async text=>
+        (await requestBackendViaPort<RewriteResponse>("rewrite",{text,consent:true})).rewrite,violation?.rewrite);
+      if (!current()) return;
+      proposal=next;
+      render();
+    } catch(error) {
+      note.textContent=editError(error);
+    } finally { ai.disabled=false; }
+  };
+  copy.onclick=async event=>{
+    if (!event.isTrusted) return;
+    try {
+      await navigator.clipboard.writeText(proposal || violation!.rewrite);
+      note.textContent="Copied. Paste where you want the change.";
+    } catch { note.textContent="Select the suggested text above to copy it."; }
+  };
+  apply.onclick=async event=>{
+    if (!event.isTrusted) return;
+    if (!current()) {renderTooltip("error","Draft changed. Scan it again.");return;}
+    const ok=await applyViolationRewrite(violation,proposal || violation?.rewrite);
+    if (!ok && current()) {
+      note.textContent=lastError;
+      actions.replaceChildren(copy);
+    }
+  };
+  render();
+  return container;
+}
 
-  const rewrite = createElement("div");
-  setStyles(rewrite, {
-    padding: "10px",
-    borderRadius: "14px",
-    background: "rgba(236,253,245,.9)",
-    color: "#047857"
-  });
-  const rewriteTitle = createElement("strong", { text: violation.polishedOnDevice ? "Suggested rewrite · On-device AI" : "Suggested rewrite" });
-  setStyles(rewriteTitle, { display: "block", marginBottom: "4px" });
-  const rewriteText = createElement("span", { text: violation.rewrite });
-  setStyles(rewriteText, { lineHeight: "1.5" });
-  rewrite.append(rewriteTitle, rewriteText);
-
-  const actions = createElement("div");
-  setStyles(actions, { display: "flex", gap: "8px", flexWrap: "wrap" });
-
-  const apply = actionButton("Apply rewrite", true);
-  apply.addEventListener("click", () => void applyViolationRewrite(violation));
-
-  const rescan = actionButton("Rescan");
-  rescan.addEventListener("click", () => void scanDraft());
-
-  const dismiss = actionButton("Hide");
-  dismiss.addEventListener("click", () => hideTooltip());
-
-  actions.append(apply, rescan, dismiss);
-  wrap.append(policyRef, why, rewrite, actions);
-  if (latestReport && latestReport.status !== "blocked" &&
-      !latestReport.violations.some(other=>other.id!==violation.id && other.quote===violation.quote))
-    wrap.append(semanticOption(violation.highlights?.length ? violation.quote : violation.rewrite,violation));
+function violationCard(violation:Violation) {
+  const wrap=createElement("article");
+  const source=isSubjectViolation(violation)?"Subject":"Body";
+  const heading=createElement("div");
+  heading.className="cl-finding";
+  heading.append(createElement("strong",{text:violation.highlights?.length?"Flagged wording":"Policy reference"}));
+  for (const [start,end] of violation.highlights??[]) {
+    heading.append(createElement("mark",{text:violation.quote.slice(start,end)}));
+  }
+  const details=createElement("details");
+  const policy=violation.violatedPolicy || violation.policyName+" · "+violation.policySection;
+  details.append(createElement("summary",{text:violation.policyName+" | "+source}),
+    createElement("p",{text:policy}),createElement("p",{text:violation.ruleText}));
+  wrap.append(heading,createElement("p",{text:violation.explanation}),details,editControls(violation));
   return wrap;
 }
 
-function renderTooltip(state: "ready" | "loading" | "error", message = "", preview = false) {
-  const tooltip = ensureTooltip();
-  tooltip.replaceChildren();
-
-  const header = createElement("div");
-  setStyles(header, {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "10px",
-    marginBottom: "10px"
-  });
-
-  const title = createElement("strong", { text: "ComplyLens" });
-  setStyles(title, { fontSize: "14px", letterSpacing: "0.02em" });
-  const close = actionButton("Close");
-  close.addEventListener("click", hideTooltip);
-  header.append(title, close);
-
-  if (latestReport) {
-    const score = createElement("span", { text: `${latestReport.score}%` });
-    setStyles(score, {
-      padding: "4px 8px",
-      borderRadius: "999px",
-      background: latestReport.flaggedSections ? "rgba(251,191,36,.2)" : "rgba(16,185,129,.16)",
-      color: latestReport.flaggedSections ? "#92400e" : "#047857",
-      fontWeight: "800"
-    });
+function renderTooltip(state:"ready"|"loading"|"error",message="",preview=false) {
+  const panel=ensureTooltip();
+  const header=createElement("header");
+  header.append(icon("brand"),createElement("strong",{text:"ComplyLens"}));
+  if (state==="ready" && latestReport) {
+    const score=createElement("span",{text:latestReport.score+"%"});
+    score.className="cl-score "+latestReport.status;
+    score.title="Compliance score";
     header.append(score);
   }
-  tooltip.append(header);
-
-  const meta = createElement("div");
-  setStyles(meta, {
-    display: "grid",
-    gap: "6px",
-    marginBottom: "10px",
-    padding: "10px",
-    borderRadius: "14px",
-    border: "1px solid rgba(148,163,184,.16)",
-    background: "rgba(248,250,252,.8)"
-  });
-  const subjectLine = createElement("div", { text: `Subject: ${latestSubject || "No subject yet"}` });
-  setStyles(subjectLine, { fontWeight: "700", color: "#1f2937" });
-  const bodyMeta = createElement("div", { text: `Body: ${latestBody ? `${latestBody.split(/\s+/).filter(Boolean).length} words` : "empty"}` });
-  setStyles(bodyMeta, { color: "#64748b" });
-  meta.append(subjectLine, bodyMeta);
-  if (state === "ready") {
-    const saved = createElement("small", { text: preview
-      ? "Live preview · Rescan to save a summary"
-      : "Scan summary saved to your workspace" });
-    setStyles(saved, { color: "#475569", fontSize: "12px" });
-    meta.append(saved);
-  }
-  tooltip.append(meta);
-
-  if (state === "loading") {
-    const loading = createElement("p", { text: "Scanning this draft..." });
-    setStyles(loading, { margin: "0", color: "#64748b", lineHeight: "1.5" });
-    tooltip.append(loading);
-    tooltip.style.display = "block";
-    positionTooltip();
-    ensureTooltip().scrollTop = 0;
-    return;
-  }
-
-  if (state === "error") {
-    const error = createElement("p", { text: message });
-    setStyles(error, { margin: "0", color: "#991b1b", lineHeight: "1.5" });
-    tooltip.append(error);
-    tooltip.style.display = "block";
-    positionTooltip();
-    ensureTooltip().scrollTop = 0;
-    return;
-  }
-
-  if (!latestReport?.violations.length) {
-    const ok = createElement("p", { text: latestReport?.summary ?? "No policy issues found." });
-    setStyles(ok, { margin: "0", color: "#047857", lineHeight: "1.5" });
-    tooltip.append(ok);
-    if (latestReport && latestCombined) {
-      const target = latestBody || latestSubject;
-      if (target.length <= 1200) tooltip.append(semanticOption(target));
-      else tooltip.append(createElement("small",{text:"Use the website to select a shorter passage for an AI rewrite."}));
+  const close=actionButton("","close");
+  close.title="Close";
+  close.setAttribute("aria-label","Close");
+  close.onclick=hideTooltip;
+  header.append(close);
+  panel.replaceChildren(header);
+  const body=createElement("section");
+  panel.append(body);
+  if (state==="ready" && latestReport) {
+    if (latestReport.violations.length) {
+      for (const violation of latestReport.violations) body.append(violationCard(violation));
+    } else {
+      const ok=createElement("article");
+      ok.append(createElement("strong",{text:"No issues found"}),createElement("p",{text:latestReport.summary}),editControls());
+      body.append(ok);
     }
-    tooltip.style.display = "block";
-    positionTooltip();
-    ensureTooltip().scrollTop = 0;
-    return;
+  } else {
+    const status=createElement("p",{text:state==="loading"?"Checking draft…":message});
+    status.setAttribute("role",state==="loading"?"status":"alert");
+    body.append(status);
   }
-
-  const cardsContainer = createElement("div");
-  setStyles(cardsContainer, {
-    display: "flex",
-    flexDirection: "column",
-    gap: "12px",
-    maxHeight: "360px",
-    overflowY: "auto",
-    paddingRight: "4px"
-  });
-
-  for (const violation of latestReport.violations) cardsContainer.append(violationCard(violation));
-  tooltip.append(cardsContainer);
-  tooltip.style.display = "block";
-  positionTooltip(latestReport.violations[0]?.quote, isSubjectViolation(latestReport.violations[0]) ? "Subject" : "Body");
-  ensureTooltip().scrollTop = 0;
+  if (state!=="loading") {
+    const footer=createElement("footer");
+    if (state==="ready") {
+      footer.append(createElement("small",{text:preview?"Live preview · Rescan to save a summary":"Scan summary saved to your workspace"}));
+    }
+    const rescan=actionButton("Rescan","refresh");
+    rescan.onclick=()=>void scanDraft();
+    footer.append(rescan);
+    panel.append(footer);
+  }
+  panel.style.display="flex";
+  ensureFab().setAttribute("aria-expanded","true");
+  positionTooltip();
 }
 
-async function applyViolationRewrite(violation: Violation) {
-  if (getCompose() !== draftOwner || latestCombined !== getDraftSnapshot().combined ||
-      !latestReport?.violations.includes(violation)) {
-    renderTooltip("error", "Draft changed. Scan it again.");
+async function applyViolationRewrite(violation?:Violation, rewrite=violation?.rewrite) {
+  if (!rewrite || !currentDraft() || !latestReport || (violation && !latestReport.violations.includes(violation))) {
+    lastError="Draft changed. Scan it again.";
+    renderTooltip("error",lastError);
     return false;
   }
-  const ok = isSubjectViolation(violation)
-    ? setSubjectText(applyRewrite(latestSubject, violation))
-    : replaceQuoteInCompose(violation.quote, violation.rewrite);
+  const subject=violation ? isSubjectViolation(violation) : !latestBody;
+  const quote=violation?.quote ?? (latestBody || latestSubject);
+  const ok=subject
+    ? setSubjectText(getSubjectText().replace(quote,()=>rewrite))
+    : replaceQuoteInCompose(quote,rewrite);
   if (!ok) {
-    renderTooltip("error", "Cannot safely replace this formatted text. Please edit it manually.");
+    lastError="This passage includes a protected element or no longer matches. Copy the suggestion or rescan.";
     return false;
   }
   await scanDraft();
@@ -707,7 +599,7 @@ async function scanDraft(preview = false) {
   renderTooltip("loading");
   try {
     const report = await analyzeDraft(snapshot.combined, preview);
-    if (id !== generation || getCompose() !== draftOwner || snapshot.combined !== getDraftSnapshot().combined) return;
+    if (id !== generation || !currentDraft()) return;
     latestReport = report;
     updateHighlights();
     renderTooltip("ready", "", preview);

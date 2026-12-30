@@ -1,8 +1,23 @@
-body { margin:0; width:360px; color:#162140; background:#f6f8ff; font:14px/1.5 system-ui; }
-.scan-popup { padding:18px; overflow-wrap:anywhere; }
-h2 { margin:0; font-size:20px; }
-a { color:#4032b8; }
-input,button { box-sizing:border-box; display:block; width:100%; padding:10px; margin:7px 0; border:1px solid #dce1f0; border-radius:10px; }
-button { color:white; background:#4338ca; font-weight:bold; cursor:pointer; }
-button:disabled { opacity:.55; cursor:default; }
-article { background:white; padding:12px; margin:10px 0; border-radius:12px; }
+* {box-sizing:border-box}
+body {margin:0;width:328px;color:#19233a;background:white;font:13px/1.5 "Segoe UI",Arial,sans-serif}
+.scan-popup {padding:16px 18px;overflow-wrap:anywhere}
+header {display:flex;align-items:center;gap:8px;padding-bottom:13px;border-bottom:1px solid #e9ecf3;margin-bottom:14px}
+h2 {margin:0;font-size:16px;letter-spacing:-.4px;font-weight:650}
+header span {margin-left:auto;color:#616d82;font-size:12px}
+a {color:#423db4}
+p {margin:6px 0 12px;color:#495872}
+input,button {display:block;width:100%;font:inherit;padding:8px 10px;margin:8px 0;border:1px solid #dce1f0;border-radius:8px;color:inherit}
+button {color:white;background:#4843c8;font-weight:600;border-color:transparent;cursor:pointer}
+button:hover {background:#3934ab}
+button.secondary {background:white;border-color:#dce1f0;color:#423db4}
+button.plain {font-size:12px;background:white;color:#53617a}
+button.secondary:hover,button.plain:hover {background:#f4f4ff}
+button:disabled {opacity:.55;cursor:default}
+input:focus-visible,button:focus-visible {outline:2px solid #635df6;outline-offset:2px}
+small {border-top:1px solid #e9ecf3;margin-top:14px;padding-top:12px;display:block;color:#65728a;font-size:11.5px}
+article {background:#f5f7fb;padding:12px;margin:10px 0;border-radius:10px}
+mark {background:#ffefca;color:#88440a;border-radius:4px;padding:1px 4px}
+.paired {color:#12674c}
+.paired::before {content:"";display:inline-block;width:7px;height:7px;margin-right:7px;background:#17946a;border-radius:50%}
+[role=status]:empty {display:none}
+[role=status] {margin:12px 0;color:#42409e}
