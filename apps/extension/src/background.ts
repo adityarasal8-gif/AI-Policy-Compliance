@@ -42,7 +42,7 @@ async function pair(code: string) {
 }
 
 let lastTime = 0;
-async function signedPost(path: "/analyze" | "/extension/disconnect", body: string, signal: AbortSignal) {
+async function signedPost(path: "/analyze" | "/rewrite/semantic" | "/extension/disconnect", body: string, signal: AbortSignal) {
   const record = await deviceRecord();
   if (!record || record.expiresAt <= Date.now()/1000) throw new Error("Reconnect Gmail in Settings.");
   lastTime = Math.max(Date.now(), lastTime + 1);
@@ -90,11 +90,12 @@ chrome.runtime.onConnect.addListener(port => {
     };
     try {
       const { live } = await chrome.storage.session.get("live");
-      if (type !== "analyze" || typeof payload?.text !== "string" || (payload.preview && !live))
+      const rewriting = type === "rewrite" && payload?.consent === true;
+      if ((!rewriting && type !== "analyze") || typeof payload?.text !== "string" || (payload.preview && !live))
         throw new Error("Live checks are paused.");
-      const response = await signedPost("/analyze", JSON.stringify({
+      const response = await signedPost(rewriting ? "/rewrite/semantic" : "/analyze", JSON.stringify(rewriting ? {text:payload.text,consent:true} : {
         text: payload.text, preview: Boolean(payload.preview), documentName:"gmail-draft"
-      }), AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]));
+      }), AbortSignal.any([controller.signal, AbortSignal.timeout(rewriting ? 12000 : 90000)]));
       const json = await response.json();
       if (!response.ok) throw new Error(json.detail || "Scan unavailable.");
       reply({ok:true, json:json as ComplianceReport});

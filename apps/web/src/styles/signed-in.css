@@ -333,3 +333,9 @@
   .library-actions { grid-column: 1 / -1; }
   .library-actions button[role=switch] { margin-right: auto; }
 }
+
+.semantic-edit { display:grid; gap:7px; margin-top:12px; min-width:0; text-align:left; }
+.semantic-edit small { font-size:.78rem; color:var(--secondary); line-height:1.4; }
+.semantic-edit .rewrite-box { display:grid; gap:6px; }
+.semantic-edit .rewrite-box span { white-space:pre-wrap; overflow-wrap:anywhere; }
+.workspace-shell .semantic-edit button.secondary-action-button { background:var(--tint); color:var(--ink); border:1px solid var(--border); justify-content:center; }

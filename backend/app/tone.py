@@ -132,6 +132,17 @@ QUESTION = re.compile(r"^(?:why|where|when|what|which|who|how|are|is|have|has|di
 ACTOR = r"(?:this|that|the|these|those) (?:person|people)"
 
 
+# Distinguish an insult used as a modifier from a subject ("that ... keeps").
+ROLE_NOUN = re.compile(
+    r"\s+((?:best |close |new |former |old |senior |junior |project |team |account |sales |support |"
+    r"product |software |finance |marketing |regional |business |legal )*"
+    r"(?:friend|colleague|coworker|co-worker|manager|supervisor|boss|leader|lead|partner|associate|"
+    r"teammate|worker|employee|intern|trainee|applicant|candidate|consultant|engineer|designer|"
+    r"developer|tester|analyst|director|assistant|representative|client|customer|supplier|vendor|"
+    r"contractor|neighbor|neighbour|student|teacher|brother|sister|guy|woman|man|lawyer|person)s?)\b", re.I)
+POSSESSIVE = {"mine":"my", "yours":"your", "his":"his", "hers":"her", "theirs":"their", "ours":"our"}
+
+
 def _neutral_roles(sentence, matches):
     """Handle adjacent modifiers, vocatives and grammatical subjects separately."""
     parts = []
@@ -146,7 +157,16 @@ def _neutral_roles(sentence, matches):
         if PERSON.fullmatch(word):
             plural = word.endswith("s") and not word.endswith(("ass", "$$", "**"))
             value = "people" if plural else "person"
-            if re.match(r"\s*,", tail) and re.fullmatch(r"(?:you )?", lead, re.I):
+            role = ROLE_NOUN.match(tail)
+            relation = re.match(r"\s+([\w-]+(?: [\w-]+){0,2}) of (mine|yours|hers|his|ours|theirs)\b", tail, re.I)
+            if relation and re.search(r"\b(?:this|that|those|these|an?) $", lead, re.I):
+                lead = re.sub(r"\b(?:this|that|those|these|an?) $", "", lead, flags=re.I)
+                value = POSSESSIVE[relation[2].lower()] + " " + relation[1]
+                end += relation.end()
+            elif role:
+                value = ""
+                lead = re.sub(r"\ban $", "an " if role[1][0].lower() in "aeiou" else "a ", lead, flags=re.I)
+            elif re.match(r"\s*,", tail) and re.fullmatch(r"(?:you )?", lead, re.I):
                 lead = ""
                 end += tail.index(",")+1
                 value = ""
@@ -219,6 +239,9 @@ def _reframe(clean: str) -> str | None:
     def full(pattern):
         return re.fullmatch(pattern, clean, re.I)
 
+    if m := full(r"let['’]s see what (.+?) (is|are) up to (?:these days|lately|recently)"):
+        aux = "has" if m[2].lower() == "is" else "have"
+        return f"Let’s see what {m[1]} {aux} been up to lately."
     observation = full(
         rf"(?:(?:are |can |do |did |have )?you (?:seeing|see|seen|notice|noticed|watching)|"
         rf"(?:look at|watch)) ({ACTOR}) (.+)")

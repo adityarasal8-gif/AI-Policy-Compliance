@@ -356,3 +356,16 @@ def test_pdf_and_inline_salutations():
         "Hi Maya,", "", SUGGESTION, "Please reply by Thursday."]
     assert analyzer.rewrite_text_for_compliance("Hi Maya, " + OBSERVATION) == (
         "Hi Maya, have you noticed that he is doing whatever he wants?")
+
+
+@pytest.mark.parametrize("original,expected", [
+    ("let's see what this idiot friend of yours is up to these days",
+     "Let’s see what your friend has been up to lately."),
+    ("Could you ask that idiot project manager to review the schedule?",
+     "Could you please ask that project manager to review the schedule?"),
+    ("I emailed the idiot supplier yesterday", "I emailed the supplier yesterday."),
+    ("I emailed that idiot acquaintance of hers yesterday", "I emailed her acquaintance yesterday."),
+    ("Those idiots missed the deadline.", "I’m concerned that those people missed the deadline."),
+])
+def test_attributive_and_subject_roles(original, expected):
+    assert analyzer.rewrite_text_for_compliance(original) == expected

@@ -1,4 +1,4 @@
-import { applyRewrite, polishTone, type ComplianceReport, type RewriteResponse, type Violation } from "@complylens/shared";
+import { applyRewrite, editError, semanticEdit, type ComplianceReport, type RewriteResponse, type Violation } from "@complylens/shared";
 
 const FAB_ID = "complylens-fab";
 const TOOLTIP_ID = "complylens-tooltip";
@@ -459,6 +459,48 @@ function isSubjectViolation(violation: Violation) {
   return Boolean(violation.quote) && latestSubject.includes(violation.quote);
 }
 
+function semanticOption(source:string, violation?:Violation) {
+  const box = createElement("div");
+  setStyles(box,{display:"grid",gap:"8px",marginTop:"8px",whiteSpace:"pre-wrap"});
+  const button = actionButton("Rewrite with AI");
+  const status = createElement("small");
+  const version = generation;
+  const owner = draftOwner;
+  const current = () => version === generation && owner === getCompose() &&
+      latestCombined === getDraftSnapshot().combined;
+  const scope = violation ? (violation.highlights?.length ? "this sentence" : "the policy suggestion") : (latestBody ? "the body" : "the subject");
+  status.textContent = "Shares "+scope+" with Groq. Use only non-sensitive text.";
+  async function run() {
+    if (!current()) return;
+    button.disabled=true;
+    try {
+      status.textContent="Rewriting…";
+      const proposal = await semanticEdit(source,async text=>
+        (await requestBackendViaPort<RewriteResponse>("rewrite",{text,consent:true})).rewrite,violation?.rewrite);
+      if (!current()) return;
+      status.textContent="AI rewrite · Groq";
+      const copy = createElement("span",{text:proposal});
+      const apply = actionButton("Apply AI edit",true);
+      apply.onclick=async event=>{
+        if (!event.isTrusted) return;
+        if (!current()) { status.textContent="Draft changed. Rescan first."; return; }
+        const subject = violation ? isSubjectViolation(violation) : !latestBody;
+        const quote = violation?.quote ?? source;
+        const ok = subject ? setSubjectText(latestSubject.replace(quote,()=>proposal))
+          : replaceQuoteInCompose(quote,proposal);
+        if (ok) await scanDraft();
+        else status.textContent="Cannot replace formatted text safely. Please edit manually.";
+      };
+      box.replaceChildren(status,copy,apply);
+    } catch (error) {
+      status.textContent=editError(error);
+    } finally { button.disabled=false; }
+  }
+  button.onclick=event=>{if (event.isTrusted) void run();};
+  box.append(button,status);
+  return box;
+}
+
 function violationCard(violation: Violation) {
   const wrap = createElement("div");
   setStyles(wrap, { display: "grid", gap: "10px" });
@@ -517,6 +559,9 @@ function violationCard(violation: Violation) {
 
   actions.append(apply, rescan, dismiss);
   wrap.append(policyRef, why, rewrite, actions);
+  if (latestReport && latestReport.status !== "blocked" &&
+      !latestReport.violations.some(other=>other.id!==violation.id && other.quote===violation.quote))
+    wrap.append(semanticOption(violation.highlights?.length ? violation.quote : violation.rewrite,violation));
   return wrap;
 }
 
@@ -600,6 +645,11 @@ function renderTooltip(state: "ready" | "loading" | "error", message = "", previ
     const ok = createElement("p", { text: latestReport?.summary ?? "No policy issues found." });
     setStyles(ok, { margin: "0", color: "#047857", lineHeight: "1.5" });
     tooltip.append(ok);
+    if (latestReport && latestCombined) {
+      const target = latestBody || latestSubject;
+      if (target.length <= 1200) tooltip.append(semanticOption(target));
+      else tooltip.append(createElement("small",{text:"Use the website to select a shorter passage for an AI rewrite."}));
+    }
     tooltip.style.display = "block";
     positionTooltip();
     ensureTooltip().scrollTop = 0;
@@ -656,8 +706,7 @@ async function scanDraft(preview = false) {
   }
   renderTooltip("loading");
   try {
-    const initial = await analyzeDraft(snapshot.combined, preview);
-    const report = preview ? initial : await polishTone(initial);
+    const report = await analyzeDraft(snapshot.combined, preview);
     if (id !== generation || getCompose() !== draftOwner || snapshot.combined !== getDraftSnapshot().combined) return;
     latestReport = report;
     updateHighlights();

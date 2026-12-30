@@ -194,3 +194,8 @@ export async function togglePolicyReference(referenceId: string, enabled: boolea
 export async function deletePolicyDocument(policy: string) {
   return requestJson<{ deleted: boolean; policy: string }>(`/policies/${encodeURIComponent(policy)}`, { method: "DELETE" });
 }
+
+export const requestEdit = async (text:string) => (await requestJson<RewriteResponse>("/rewrite/semantic", {
+  method:"POST", headers:{"Content-Type":"application/json"}, signal:AbortSignal.timeout(12000),
+  body:JSON.stringify({text, consent:true})
+})).rewrite;

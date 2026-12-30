@@ -12,6 +12,10 @@ The free preview is for synthetic examples. The hosted API stores policies, orig
 4. Open Scan. Pausing while typing starts a preview request. Run Analysis saves a summary. Inspect retrieved passages, review each suggestion, edit and recheck before sharing. Use Export PDF to print or save the report.
 5. Reports summarize recorded checks. Department and policy charts use the last 50 scans. Audit Trail supports review and CSV export. Employees see only their own history.
 
+## Optional AI editing
+
+Select a passage in the web editor or choose **Rewrite with AI** in a scan result on the website or in Gmail. This sends the indicated text (up to 1,200 characters) to Groq through ComplyLens. For tone findings the source is the flagged sentence. For other eligible findings it is the policy suggestion. A clean draft uses the short draft or Gmail body. Review the proposal before choosing **Apply AI edit**. Check the updated draft again. Automatic previews do not request AI edits. Keep personal, company and confidential information out of the preview.
+
 ## Gmail
 
 Extract the ZIP, open chrome://extensions, enable Developer mode and use Load unpacked on the extracted folder. Reload Gmail. In ComplyLens Settings → Gmail, create and copy a pairing code. Paste it into the extension popup and select Pair device. Open a compose window, then click CL or enable live checks in that tab. The subject and body are sent to the deployed API. Attachments are excluded. Live checks are opt-in per tab. The extension never sends email.
@@ -40,6 +44,7 @@ In a separate shell run npm ci, npm run dev:web. Production builds default to th
 ## Checks and deployment
 
 ~~~powershell
+node --experimental-strip-types scripts/test-semantic.mjs
 npm run typecheck
 npm audit
 npm run build

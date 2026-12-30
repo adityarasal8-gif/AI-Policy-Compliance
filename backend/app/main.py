@@ -36,7 +36,7 @@ from .analyzer import rewrite_text_for_compliance
 from .parser import extract_text_from_bytes
 from .services import ComplianceService
 from .embeddings import encoder
-from . import devices
+from . import devices, semantic
 from .durable import CloudWorkspace, Firestore, Conflict, StorageUnavailable
 from pydantic import BaseModel, Field
 
@@ -77,7 +77,7 @@ async def limits_and_headers(request: Request, call_next):
         size = request.headers.get("content-length", "")
         if not size.isdecimal() or len(size) > 9 or int(size) > 5_300_000:
             return JSONResponse({"detail": "A known body size under 5.3 MB is required."}, 413)
-    if request.method == "POST" and request.url.path in ("/analyze", "/extension/disconnect"):
+    if request.method == "POST" and request.url.path in ("/analyze", "/rewrite/semantic", "/extension/disconnect"):
         request.state.body = await request.body()
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
@@ -246,7 +246,7 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     logger.warning("Validation error for request %s %s", request.method, request.url.path)
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=422,
         content={"error": "validation_error", "detail": "Invalid request. Check field values and lengths."},
     )
 
@@ -444,6 +444,11 @@ def analyze_upload(
     report = service.analyze(payload, employee_id=employee_id)
     logger.info("upload analysis completed score=%s violations=%s", report.score, report.flaggedSections)
     return {"text": text, "report": report.model_dump()}
+
+
+@app.post("/rewrite/semantic", response_model=RewriteResponse)
+async def semantic_rewrite(payload: semantic.Passage, user: dict = Depends(get_current_user)):
+    return await semantic.rewrite(payload, user["uid"])
 
 
 @app.post("/rewrite", response_model=RewriteResponse)

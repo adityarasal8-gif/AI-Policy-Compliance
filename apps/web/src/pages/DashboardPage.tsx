@@ -4,10 +4,10 @@ import { AlertTriangle, ArrowUp, BarChart3, CheckCircle2, Database, Download, Fi
 import { Link } from "react-router-dom";
 import {
   applyRewrite,
-  polishTone,
   type ComplianceReport,
   type Violation
 } from "@complylens/shared";
+import { SemanticRewrite } from "../components/SemanticRewrite";
 import { NoticeBox } from "../components/common/NoticeBox";
 import { getReportSummary, membership } from "../api/complianceApi";
 import { analyzeDocument, analyzeUploadedDocument, listAuditEvents, listEmployees, listPolicyVersions } from "../api/complianceApi";
@@ -32,6 +32,7 @@ const departments = ["General", "Legal", "Sales", "HR", "Security", "Finance"];
 export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
   const { profile, user } = useAuth();
   const role = profile?.role ?? "employee";
+  const [selection,setSelection] = useState([0,0]);
   const [draft, setDraft] = useState("");
   const [originalText, setOriginalText] = useState("");
   const [documentName, setDocumentName] = useState("No file selected");
@@ -105,6 +106,7 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
 
   function edit(value:string) {
     revision.current++;
+    setSelection([0,0]);
     setDraft(value);
     setSelectedFile(null);
     setNotice(null);
@@ -117,24 +119,23 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
       return;
     }
 
+    setSelection([0,0]);
     setLoading(true);
     setNotice(null);
     try {
       if (selectedFile) {
         const result = await analyzeUploadedDocument(selectedFile, 0.62, department, team);
         if (id !== revision.current) return;
-        const refined = await polishTone(result.report);
-        if (id !== revision.current) return;
         setSelectedFile(null);
         setOriginalText(result.text);
         setDraft(result.text);
-        setReport(refined);
+        setReport(result.report);
         setHasRun(true);
         setActiveId(result.report.violations[0]?.id ?? "");
         return;
       }
 
-      const nextReport = await analyzeDocument({ text: draft, documentName, threshold: 0.62, department, team }).then(polishTone);
+      const nextReport = await analyzeDocument({ text: draft, documentName, threshold: 0.62, department, team });
       if (id !== revision.current) return;
       setOriginalText(draft);
       setReport(nextReport);
@@ -157,6 +158,7 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
 
   async function selectFile(file: File) {
     const id = ++revision.current;
+    setSelection([0,0]);
     setSelectedFile(file);
     setNotice(null);
     setDocumentName(file.name);
@@ -207,6 +209,7 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
 
   function startNewScan() {
     revision.current++;
+    setSelection([0,0]);
     setDraft("");
     setOriginalText("");
     setDocumentName("No file selected");
@@ -359,11 +362,12 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                     <FileText size={16} />
                     {selectedFile ? redactDocumentName(documentName) : "Draft"}
                   </span>
-                  <span>{draft.trim().split(/\s+/).filter(Boolean).length} words</span>
+                  <span>{draft.trim().length > 1200 && "Select a passage to rewrite · "}{draft.trim().split(/\s+/).filter(Boolean).length} words</span>
                 </div>
                 <textarea
                   aria-label="Write or paste text for compliance analysis"
                   className="composer-textarea"
+                  onSelect={event=>setSelection([event.currentTarget.selectionStart,event.currentTarget.selectionEnd])}
                   onChange={event => { edit(event.target.value); setDocumentName("Typed compliance check"); }}
                   maxLength={80000}
                   placeholder="Write or paste your draft here…"
@@ -371,6 +375,9 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                 />
               </div>
 
+              {!selectedFile && !loading && !hasRun && draft.trim() && selection[1]>selection[0] &&
+                <SemanticRewrite key={selection.join("-")} text={draft.slice(selection[0],selection[1])} scope="the selection"
+                  apply={result=>edit(draft.slice(0,selection[0])+result+draft.slice(selection[1]))}/>}
               {liveStatus}
               <input accept=".txt,.md,.pdf,.docx,.eml,.html,.htm" hidden onChange={uploadDocument} ref={fileRef} type="file" />
 
@@ -424,12 +431,16 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                       <textarea
                         aria-label="Editable compliance draft"
                         className="document-textarea"
+                        onSelect={event=>setSelection([event.currentTarget.selectionStart,event.currentTarget.selectionEnd])}
                         onChange={event => edit(event.target.value)}
                         maxLength={80000}
                         placeholder="Edit the draft here after rewrites are applied."
                         value={draft}
                       />
                     </label>
+                    {!loading && report.status !== "blocked" && selection[1]>selection[0] &&
+                      <SemanticRewrite key={selection.join("-")} text={draft.slice(selection[0],selection[1])} scope="the selection"
+                        apply={result=>edit(draft.slice(0,selection[0])+result+draft.slice(selection[1]))}/>}
                     {stale && liveStatus}
                     <div className="analysis-action-row analysis-action-row--inline">
                       <button className="primary-work-action run-analysis-button" disabled={loading || !canAnalyze} onClick={() => void runAnalysis()} type="button">
@@ -463,6 +474,11 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                           <CheckCircle2 size={15} />
                           Apply suggestion
                         </button>
+                        {!stale && !loading && report.status !== "blocked" && !report.violations.some(other=>other.id!==violation!.id && other.quote===violation!.quote) && (
+                          <SemanticRewrite key={violation!.id} text={violation!.highlights?.length ? violation!.quote : violation!.rewrite}
+                            scope={violation!.highlights?.length ? "this sentence" : "the policy suggestion"} reference={violation!.rewrite}
+                            apply={rewrite=>void applyViolationRewrite({...violation!,rewrite})}/>
+                        )}
                       </article>
                     ))}
                     {!stale && !visibleViolations.length && (
@@ -473,6 +489,8 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                         </div>
                         <h3>No active violations</h3>
                         <p>Review the draft before sharing.</p>
+                        {!loading && draft.trim().length <= 1200 && <SemanticRewrite key={report.id} scope="this draft" text={draft}
+                          apply={replacement=>edit(draft.replace(draft.trim(),()=>replacement))}/>}
                       </article>
                     )}
                   </div>

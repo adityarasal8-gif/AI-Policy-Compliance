@@ -92,7 +92,7 @@ def pair(store, code, public):
 
 
 def authenticate(store, device, path, timestamp, signature, body):
-    if path not in ("/analyze", "/extension/disconnect"):
+    if path not in ("/analyze", "/rewrite/semantic", "/extension/disconnect"):
         raise HTTPException(403, "Scan access only.")
     if not re.fullmatch(r"cld_[0-9a-f]{64}", device) or not re.fullmatch(r"[0-9]{13}", timestamp):
         deny()
