@@ -445,7 +445,7 @@ export function DashboardPage({scanner = false}: {scanner?:boolean} = {}) {
                         </div>
                         <h3>{violation!.policySection}</h3>
                         <div className="violation-policy-line">
-                          <strong>{violation!.highlights?.length ? "Flagged wording" : "Violated policy"}</strong>
+                          <strong>{violation!.highlights?.length ? "Flagged wording" : violation!.policyName === "Built-in check" ? "General warning" : "Policy reference"}</strong>
                           {violation!.highlights?.map(([start,end]) =>
                             <mark key={start}>{violation!.quote.slice(start,end)}</mark>)}
                           {!violation!.highlights?.length && <span>{violation!.violatedPolicy ?? `${violation!.policyName}, ${violation!.policySection}`}</span>}

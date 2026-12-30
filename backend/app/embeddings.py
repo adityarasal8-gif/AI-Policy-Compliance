@@ -1,4 +1,5 @@
 """Quantized MiniLM inference. Only the fixed, verified model files go over the network."""
+from collections import OrderedDict
 from functools import lru_cache
 import hashlib
 import logging
@@ -44,6 +45,8 @@ class MiniLM:
         self.session = ort.InferenceSession(str(directory / "model_quint8_avx2.onnx"), opts,
                                             providers=["CPUExecutionProvider"])
         self.inference = Lock()
+        self.cache_lock = Lock()
+        self.cache = OrderedDict()
 
     def encode(self, texts):
         import numpy as np
@@ -57,13 +60,23 @@ class MiniLM:
             vectors = (output * mask).sum(axis=1) / mask.sum(axis=1).clip(min=1)
             return vectors / np.linalg.norm(vectors, axis=1, keepdims=True).clip(min=1e-9)
 
-    @lru_cache(maxsize=256)
-    def _policy_batch(self, texts):
-        return self.encode(list(texts))
-
     def index(self, texts):
         import numpy as np
-        return np.vstack([self._policy_batch(tuple(texts[i:i+6])) for i in range(0, len(texts), 6)])
+        # Key by content rather than position so a toggle never invalidates unrelated chunks.
+        keys = [hashlib.sha256(t.encode()).digest() for t in texts]
+        with self.cache_lock:
+            missing = list({k: t for k, t in zip(keys, texts) if k not in self.cache}.items())
+            for start in range(0, len(missing), 6):
+                batch = missing[start:start+6]
+                vectors = self.encode([t for _, t in batch])
+                for (key, _), vector in zip(batch, vectors):
+                    self.cache[key] = vector.copy()
+            for key in keys:
+                self.cache.move_to_end(key)
+            result = np.vstack([self.cache[key] for key in keys])
+            while len(self.cache) > 2048:
+                self.cache.popitem(last=False)
+            return result
 
 
 @lru_cache(maxsize=1)

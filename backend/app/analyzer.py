@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from .models import ComplianceReport, PolicyReference, Violation
 from .policy_store import PolicyStore, tokenize
+from .uploaded import proposed, supported_checks
 from .tone import rewrite_request
 from .baseline import starter_section, match_starter
 
@@ -267,6 +268,7 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
     has_policies = False
     prohibitions = {}
     starters = {}
+    uploaded = []
     for ref in store.active:
         if department and ref.department not in ("All", department):
             continue
@@ -274,10 +276,14 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
         if code := starter_section(ref):
             starters[code] = ref
             continue
-        for match in re.finditer(r"\b(?:must not|shall not|never|do not)\s+(\w+)\s+([^.!?\n]{3,220})", ref.text, re.I):
+        uploaded.append(ref)
+        for match in re.finditer(r"\b(?:must not|shall not|may not|never|do not|cannot|prohibited from)\s+(\w+)\s+([^.!?]{3,220})", " ".join(ref.text.split()), re.I):
+            if match[1].lower() in {"be", "have", "tolerate", "use", "take", "make", "engage", "allow"}:
+                continue
             objects = set(tokenize(match[2])) - {"without", "approval", "approved", "authorization"}
             prohibitions.setdefault(match[1].lower(), []).append((objects, ref))
 
+    checks = list(supported_checks(uploaded))
     for sentence in sentences:
         if len(violations) >= 100:
             limited = True
@@ -288,7 +294,15 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
         if secret:
             rule = ("critical", SECRET, "Sensitive information", "Check for credentials or private identifiers before sharing.", SECRET_REWRITE)
         else:
-            rule = next((item for item in RULES if item[1].search(sentence)), None)
+            if threshold <= .93:
+                found = False
+                for proposal, check, reference in checks:
+                    if any(proposed(sentence, m.start()) for m in proposal.finditer(sentence)):
+                        add(sentence, reference, "high", .93, check.reason, check.rewrite)
+                        found = True
+                if found:
+                    continue
+            rule = next((item for item in RULES if item[1].search(sentence)), None) if starters else None
         if not secret:
             matches = list(match_starter(sentence, starters))
             if matches and threshold <= .95:
@@ -299,20 +313,23 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
                 if not rule or rule[0] == "medium" or any(risk == "high" for _, risk, _ in matches):
                     continue
         if not rule:
+            if not prohibitions:
+                continue
             words = set(tokenize(sentence))
-            for verb in re.findall(r"\b\w+\b", sentence.lower()):
-                if verb not in prohibitions:
+            for action in re.finditer(r"\b\w+\b", sentence):
+                verb = action.group().lower()
+                if verb not in prohibitions or not proposed(sentence, action.start()):
                     continue
                 match = next((r for terms, r in prohibitions[verb]
-                              if terms and len(terms & words) >= min(2, len(terms))), None)
+                              if terms and len(terms & words) >= min(4, len(terms))), None)
                 if match and threshold <= 0.8:
                     add(sentence, match, "medium", 0.8,
                         "This action may conflict with an explicit policy restriction. Check the cited clause.",
-                        "I will request approval before proceeding.")
+                        f"Please pause this action and review {match.policy} with the policy owner before proceeding.")
                     break
             continue
         severity, _, title, why, rewrite = rule
-        matches = store.retrieve(sentence, 5, department)
+        matches = [r for r in store.retrieve(sentence, 5, department) if starter_section(r)] if starters else []
         terms = set(tokenize(sentence))
         ref = next((r for r in matches if terms.intersection(tokenize(r.text)) and
                     (SECRET.search(r.text) if secret else len(terms.intersection(tokenize(r.text))) >= 2
@@ -342,7 +359,7 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
                 "This wording may sound insulting or disrespectful. Consider a more professional alternative.",
                 suggestion, highlights)
 
-    mode = "MiniLM and rules" if store.dense is not None else "Lexical retrieval and rules"
+    mode = "MiniLM and rules" if store.model is not None else "Lexical retrieval and rules"
     if not preview and os.getenv("ENABLE_LLM_ANALYSIS", "").lower() == "true":
         mode = "Local screening only (model skipped)"
         if refs and len(text) <= 12000 and not SECRET.search(text) and os.getenv("GROQ_API_KEY"):
@@ -372,6 +389,8 @@ def analyze_text(text: str, store: PolicyStore, threshold: float = 0.62, departm
         summary = "Foul language flagged for review. " + summary
     if limited:
         summary += " Showing the first 100 findings. Split the document and check again."
+    if uploaded and not starters:
+        summary += " Uploaded policies only. Sensitive data and language warnings remain separate."
     if not has_policies:
         summary += " No policies enabled for this department."
     return ComplianceReport(id=uuid.uuid4().hex, score=max(0, 100 - count * 22 - high * 8),

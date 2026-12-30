@@ -78,28 +78,36 @@ class PolicyStore:
         weights = {k: 1 + math.log((1 + len(active)) / (1 + n)) for k, n in freq.items()}
         self.vectors = [normalized(row, weights) for row in words]
         self.weights = weights
-        self.dense = encoder().index([r.text for r in active]) if active and encoder() else None
+        self.model = encoder() if active else None
+        # For large libraries, only embed the in-scope lexical shortlist at query time.
+        self.dense = self.model.index([r.text for r in active]) if self.model and len(active) <= 48 else None
         self.active = active
         self._references = list(references)
 
     def add_policy_text(self, text: str, policy: str, section: str = "Uploaded policy",
                         owner: str = "Compliance", department: str = "All", version: int = 1,
-                        createdAt: str | None = None):
-        text = text.replace("\r\n", "\n").strip()
-        headings = list(CLAUSE.finditer(text))
-        starts = sorted({0, *(h.start() for h in headings), len(text)})
+                        createdAt: str | None = None, paged: bool = False):
         refs = []
-        for start, end in zip(starts, starts[1:]):
-            part = text[start:end].strip()
-            heading = CLAUSE.match(part)
-            if headings and not heading and part.upper().startswith("POLICY CATEGORY") and "\n" not in part:
-                continue
-            for chunk in chunk_text(part):
-                refs.append(PolicyReference(
-                    id="pol-" + uuid.uuid4().hex, policy=policy,
-                    section=heading.group() if heading else section, owner=owner,
-                    department=department, text=chunk, version=version, createdAt=createdAt,
-                ))
+        pages = text.split("\f") if paged or "\f" in text else [text]
+        for number, text in enumerate(pages, 1):
+            label = f"Page {number}" if paged or len(pages) > 1 else section
+            text = text.replace("\r\n", "\n").strip()
+            headings = list(CLAUSE.finditer(text))
+            starts = sorted({0, *(h.start() for h in headings), len(text)})
+            for start, end in zip(starts, starts[1:]):
+                part = text[start:end].strip()
+                heading = CLAUSE.match(part)
+                if headings and not heading and part.upper().startswith("POLICY CATEGORY") and "\n" not in part:
+                    continue
+                title = label
+                if heading:
+                    title = f"{label} · {heading.group()}" if paged else heading.group()
+                for chunk in chunk_text(part):
+                    refs.append(PolicyReference(
+                        id="pol-" + uuid.uuid4().hex, policy=policy,
+                        section=title, owner=owner,
+                        department=department, text=chunk, version=version, createdAt=createdAt,
+                    ))
         if not refs or len(self._references) + len(refs) > 2000:
             raise ValueError("Invalid or oversized policy library")
         self.load_references(self._references + refs)
@@ -109,15 +117,30 @@ class PolicyStore:
         if not self.active or not query.strip():
             return []
         query_vector = normalized(tokenize(query), self.weights)
-        dense = self.dense @ encoder().encode([query[:2000]])[0] if self.dense is not None else None
+        candidates = [(sum(x * query_vector.get(w, 0) for w, x in self.vectors[i].items()), i)
+                      for i, ref in enumerate(self.active) if not department or ref.department in ("All", department)]
+        if not candidates:
+            return []
+        similarities = None
+        if self.model:
+            if self.dense is None:
+                candidates.sort(key=lambda item: item[0], reverse=True)
+                candidates = candidates[:max(18, top_k)]
+                vectors = self.model.index([self.active[i].text for _, i in candidates])
+            else:
+                vectors = self.dense[[i for _, i in candidates]]
+            samples = [query[:900]]
+            if len(query) > 900:
+                samples.append(query[-900:])
+            if len(query) > 1800:
+                mid = len(query) // 2
+                samples.append(query[mid-450:mid+450])
+            similarities = (vectors @ self.model.encode(samples).T).max(axis=1)
         ranked = []
-        for i, ref in enumerate(self.active):
-            if department and ref.department not in ("All", department):
-                continue
-            score = sum(x * query_vector.get(w, 0) for w, x in self.vectors[i].items())
-            if dense is not None and dense[i] >= 0.36:
-                score = 0.45 * score + 0.55 * float(dense[i])
+        for row, (score, i) in enumerate(candidates):
+            if similarities is not None and similarities[row] >= 0.36:
+                score = 0.45 * score + 0.55 * float(similarities[row])
             if score > 0:
-                ranked.append((score, ref))
+                ranked.append((score, self.active[i]))
         ranked.sort(key=lambda pair: pair[0], reverse=True)
         return [r.model_copy(update={"score": round(s, 4)}) for s, r in ranked[:top_k]]

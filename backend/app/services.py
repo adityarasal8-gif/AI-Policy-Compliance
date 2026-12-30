@@ -115,7 +115,10 @@ class ComplianceService:
         )
         updated = PolicyStore()
         updated.load_references(self.policy_store.references)
-        references = updated.add_policy_text(text=text, policy=policy_name, section=section, owner=owner, department=department, version=version, createdAt=self._now())
+        references = updated.add_policy_text(
+            text=text, policy=policy_name, section=section, owner=owner, department=department,
+            version=version, createdAt=self._now(), paged=(original_filename or "").lower().endswith(".pdf"),
+        )
         if not references or len(updated.references) > 2000:
             raise ValueError("Policy library limit reached or document has no clauses.")
         if raw_bytes is not None:

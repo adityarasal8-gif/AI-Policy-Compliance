@@ -1,6 +1,6 @@
 import { ChangeEvent, useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
-import { ArrowRight, BadgeCheck, FileSearch, Layers3, ShieldCheck, Sparkles, Upload } from "lucide-react";
+import { FileText, Search, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { type PolicyReference } from "@complylens/shared";
 import { useAuth } from "../auth/useAuth";
 import { deletePolicyDocument, viewPolicyFile, comparePolicyVersions, listPolicyVersions, togglePolicyReference, uploadPolicyDocument } from "../api/complianceApi";
@@ -9,28 +9,34 @@ import { WorkspaceShell } from "../layouts/WorkspaceShell";
 import type { Notice } from "../types";
 
 export function PoliciesPage() {
-  const { profile } = useAuth();
+  const { profile, user } = useAuth();
   const role = profile?.role ?? "employee";
   const [notice, setNotice] = useState<Notice>(null);
   const [uploading, setUploading] = useState(false);
   const { error, data: policyVersionsData, mutate: mutatePolicyVersions } = useSWR(
-    role === "admin" ? "policyVersions" : null,
+    role === "admin" ? ["policyVersions", user?.uid, profile?.workspaceId] : null,
     () => listPolicyVersions(),
     { fallbackData: [] }
   );
 
   const policyVersions = policyVersionsData as PolicyReference[];
-  const starterCount = policyVersions.filter(p => p.owner === "Baseline" && !p.createdAt).length;
+  const [filter, setFilter] = useState("All");
+  const [changing, setChanging] = useState(false);
+  const busy = uploading || changing;
   const [policySearch, setPolicySearch] = useState("");
   const enabledPolicies = policyVersions.filter((policy) => policy.enabled !== false).length;
   const filteredPolicies = useMemo(() => {
     const query = policySearch.trim().toLowerCase();
-    if (!query) return policyVersions;
+
     return policyVersions.filter((policy) => {
-      const haystack = `${policy.policy} ${policy.section} ${policy.owner} v${policy.version ?? 1}`.toLowerCase();
+      if (filter === "Enabled" && !policy.enabled) return false;
+      if (filter === "Disabled" && policy.enabled) return false;
+      if (filter === "Starter" && (policy.owner !== "Baseline" || policy.createdAt)) return false;
+      if (filter === "Uploaded" && !policy.createdAt) return false;
+      const haystack = `${policy.policy} ${policy.section} ${policy.department} ${policy.owner} v${policy.version ?? 1}`.toLowerCase();
       return haystack.includes(query);
     });
-  }, [policySearch, policyVersions]);
+  }, [policySearch, policyVersions, filter]);
 
   const [preview, setPreview] = useState("");
   const [department, setDepartment] = useState("All");
@@ -55,7 +61,8 @@ export function PoliciesPage() {
     try {
       await uploadPolicyDocument(file, department);
       await mutatePolicyVersions();
-      // Show a succinct confirmation; do not surface chunk details in the UI
+      setFilter("All");
+      setPolicySearch("");
       setNotice({ kind: "success", text: `Uploaded ${file.name} — available in the policy library.` });
     } catch (error) {
       setNotice({
@@ -69,24 +76,26 @@ export function PoliciesPage() {
   }
 
   async function togglePolicy(policy: PolicyReference) {
+    setChanging(true);
     try {
       const updated = await togglePolicyReference(policy.id, !(policy.enabled ?? true));
       await mutatePolicyVersions((items) => items?.map((item) => (item.id === updated.id ? updated : item)), { revalidate: false });
       setNotice({ kind: "success", text: `${updated.policy} is now ${updated.enabled ? "enabled" : "disabled"} at version ${updated.version}.` });
     } catch (error) {
       setNotice({ kind: "error", text: `Could not update policy. ${error instanceof Error ? error.message.slice(0, 120) : ""}` });
-    }
+    } finally { setChanging(false); }
   }
 
   async function handleDeletePolicy(policy: PolicyReference) {
     if (!window.confirm(`Are you sure you want to delete ${policy.policy}?`)) return;
+    setChanging(true);
     try {
       await deletePolicyDocument(policy.policy);
       setNotice({ kind: "success", text: `${policy.policy} has been deleted.` });
       await mutatePolicyVersions();
     } catch (error) {
       setNotice({ kind: "error", text: `Could not delete policy. ${error instanceof Error ? error.message.slice(0, 120) : ""}` });
-    }
+    } finally { setChanging(false); }
   }
 
   return (
@@ -103,7 +112,7 @@ export function PoliciesPage() {
             <div className="workspace-command-bar compact-command-bar policies-command-bar">
               <div>
                 <h1>Policies</h1>
-                <p>Upload rules, check indexing and manage versions.</p>
+                <p>{enabledPolicies} of {policyVersions.length} enabled · Only the newest version of each enabled file is used.</p>
               </div>
               {error && <p role="alert">Could not load policies.</p>}
             </div>
@@ -112,121 +121,55 @@ export function PoliciesPage() {
               <pre>{preview}</pre>
             </dialog>}
             {notice && <NoticeBox notice={notice} onClose={() => setNotice(null)} />}
-            <div>
-              <section className="policy-main-column">
-                {starterCount > 0 && <p className="starter-note">
-                  <strong>{starterCount} starter {starterCount === 1 ? "policy" : "policies"}</strong> included with this workspace.
-                  Enabled clauses support retrieval and targeted checks. Review them against your own rules.
-                  Disabling a policy removes its clauses. Basic safety and language checks stay on.
-                </p>}
-                <div className="policy-summary-strip">
+            <section className="library-upload" aria-label="Upload policy">
+              <div>
+                <h2>Add a policy</h2>
+                <p>PDF, DOCX, TXT, MD, HTML or EML · 5 MB and 250,000 characters max</p>
+              </div>
+              <label>Department
+                <select value={department} disabled={busy} onChange={e => setDepartment(e.target.value)}>
+                  {["All","General","Sales","Legal","HR","Finance","Security"].map(d =>
+                    <option key={d} value={d}>{d === "All" ? "All departments" : d}</option>)}
+                </select>
+              </label>
+              <label className="policy-upload-card" aria-busy={uploading}>
+                <Upload size={16} /> {uploading ? "Indexing…" : "Upload file"}
+                <input accept=".pdf,.docx,.eml,.html,.htm,.md,.txt" disabled={busy} onChange={uploadPolicy} type="file" />
+              </label>
+            </section>
+            <section className="policy-list" aria-label="Policy library">
+              <div className="library-controls">
+                <label><Search size={16} />
+                  <input type="search" aria-label="Search policies" placeholder="Search by policy or department"
+                    value={policySearch} onChange={e => setPolicySearch(e.target.value)} />
+                </label>
+                <select aria-label="Filter policies" value={filter} onChange={e => setFilter(e.target.value)}>
+                  {["All", "Enabled", "Disabled", "Starter", "Uploaded"].map(item =>
+                    <option key={item} value={item}>{item} policies</option>)}
+                </select>
+              </div>
+              {filteredPolicies.map(policy => (
+                <article className="library-row" key={policy.id}>
+                  <FileText size={19} aria-hidden />
                   <div>
-                    <span className="summary-label"><Layers3 size={14} /> Policy library</span>
-                    <strong>{policyVersions.length}</strong>
-                    <small>Starter and uploaded policies</small>
+                    <button className="library-name" onClick={() => void openPolicy(policy.policy)}>{policy.policy}</button>
+                    <small>{policy.owner === "Baseline" && !policy.createdAt ? "Starter" : "Uploaded"} · {policy.department === "All" ? "All departments" : policy.department} · v{policy.version ?? 1}</small>
                   </div>
-                  <div>
-                    <span className="summary-label"><BadgeCheck size={14} /> Enabled policies</span>
-                    <strong>{enabledPolicies}</strong>
-                    <small>Included in retrieval</small>
+                  <div className="library-actions">
+                    <button role="switch" aria-label={"Use " + policy.policy} aria-checked={!!policy.enabled}
+                      disabled={busy} onClick={() => void togglePolicy(policy)}>
+                      <span />{policy.enabled ? "Enabled" : "Disabled"}
+                    </button>
+                    <button onClick={() => void openPolicy(policy.policy)}>View</button>
+                    {(policy.version ?? 1) > 1 && <button onClick={() => void openPolicy(policy.policy, true)}>Compare</button>}
+                    <button className="library-delete" title="Delete policy" aria-label={"Delete " + policy.policy}
+                      disabled={busy} onClick={() => void handleDeletePolicy(policy)}><Trash2 size={16} /></button>
                   </div>
-                  <div>
-                    <span className="summary-label"><Sparkles size={14} /> Policy owners</span>
-                    <strong>{Array.from(new Set(policyVersions.map((policy) => policy.owner))).filter(Boolean).length}</strong>
-                    <small>{policyVersions.length ? Array.from(new Set(policyVersions.map((policy) => policy.owner))).filter(Boolean).join(" · ") : "No policies loaded yet"}</small>
-                  </div>
-                </div>
-
-                <div className="policy-upload-panel">
-                  <div className="policy-section-head">
-                    <div>
-                      <h2>Upload a policy</h2>
-                    </div>
-                    <label className="report-filter">Department
-                      <select value={department} onChange={e => setDepartment(e.target.value)}>
-                        {["All","General","Sales","Legal","HR","Finance","Security"].map(d => <option key={d}>{d}</option>)}
-                      </select>
-                    </label>
-                  </div>
-                  <label className="policy-upload-card">
-                    <Upload size={22} />
-                    <span>
-                      <strong>{uploading ? "Uploading policy..." : "Choose a policy file"}</strong>
-                      <small>PDF, DOCX, Markdown, HTML, TXT or EML</small>
-                    </span>
-                    <ArrowRight size={18} />
-                    <input accept=".pdf,.docx,.eml,.html,.htm,.md,.txt" disabled={uploading} onChange={uploadPolicy} type="file" />
-                  </label>
-                </div>
-
-                <div className="policy-table-panel">
-                  <div className="policy-section-head">
-                    <div>
-                      <h2>Policy library</h2>
-                    </div>
-                    <span className="policy-count-pill">{policyVersions.length} files</span>
-                  </div>
-                  <div className="policy-library-toolbar">
-                    <label className="policy-search-box">
-                      <span>Search policies</span>
-                      <input
-                        aria-label="Search policies"
-                        placeholder="Policy name, section, owner, version"
-                        value={policySearch}
-                        onChange={(event) => setPolicySearch(event.target.value)}
-                      />
-                    </label>
-                    <button className="ghost-button" type="button" onClick={() => setPolicySearch("")}>Clear</button>
-                  </div>
-                  <div className="policy-table policy-table-modern">
-                    {filteredPolicies.map((policy) => (
-                      <article className={`policy-card ${policy.enabled === false ? "disabled" : ""}`} key={policy.id}>
-                        <div className="policy-card-topline">
-                          <span className="policy-owner-chip">{policy.owner === "Baseline" && !policy.createdAt ? "Starter policy" : policy.owner}</span>
-                          <span className={`policy-status-pill ${policy.enabled === false ? "is-disabled" : "is-enabled"}`}>
-                            {policy.enabled === false ? "Disabled" : "Enabled"}
-                          </span>
-                        </div>
-                        <div className="policy-card-body">
-                          <div>
-                            <strong>{policy.policy}</strong>
-                            <small>Version {policy.version ?? 1}</small>
-                          </div>
-                          <p className="muted">{policy.department ?? "All"} departments · {policy.enabled ? "Included in checks" : "Excluded from checks"}</p>
-                        </div>
-                        <div className="policy-card-actions">
-                          <button className="ghost-button" onClick={() => void openPolicy(policy.policy)} type="button">
-                            View clauses
-                          </button>
-                          <button className="ghost-button" onClick={() => void openPolicy(policy.policy, true)} type="button">
-                            Compare
-                          </button>
-                          <button onClick={() => void togglePolicy(policy)} type="button">
-                            {policy.enabled === false ? "Enable" : "Disable"}
-                          </button>
-                          <button className="ghost-button" onClick={() => void handleDeletePolicy(policy)} type="button">
-                            Delete
-                          </button>
-                        </div>
-                      </article>
-                    ))}
-                    {!filteredPolicies.length && (
-                      <article className="policy-card policy-card-empty">
-                        <div className="policy-card-topline">
-                          <span className="policy-owner-chip">Compliance</span>
-                        </div>
-                        <div className="policy-card-body">
-                          <div>
-                            <strong>{policySearch ? "No matching policies" : "No policies loaded"}</strong>
-                            <small>{policySearch ? "Clear the search to see all uploaded files." : "Upload a company policy to populate the policy library."}</small>
-                          </div>
-                        </div>
-                      </article>
-                    )}
-                  </div>
-                </div>
-              </section>
-            </div>
+                </article>
+              ))}
+              {!filteredPolicies.length && <p className="library-empty">{policyVersions.length ? "No matches. Try another filter or search." : "No policies to show."}</p>}
+            </section>
+            <p className="library-hint">Switch off starter policies to check your own uploads. Sensitive data and language checks stay on. Upload the same filename to add a version.</p>
           </>
         )}
       </section>

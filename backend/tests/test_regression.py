@@ -82,6 +82,7 @@ def test_advisory_suggestions(draft, suggestion):
 
 def test_conduct_boundaries_and_other_risks():
     store = PolicyStore()
+    store.load_seed_policies()
     store.add_policy_text("Use professional language.", "Conduct")
     safe = "Hello Dick, please assess the class assignment and pass it to the assistant in Scunthorpe."
     assert analyzer.analyze_text(safe, store).status == "ready"

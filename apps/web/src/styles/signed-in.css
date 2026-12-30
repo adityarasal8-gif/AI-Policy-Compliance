@@ -276,3 +276,60 @@
   .log-entry time { grid-column: 1 / -1; }
   .log-status { justify-self: start; }
 }
+
+/* Policy library */
+.policy-list, .library-upload {
+  min-width: 0; background: white; border: 1px solid var(--line); border-radius: 12px;
+}
+.library-upload, .library-controls, .library-actions, .library-controls label, .library-actions button {
+  display: flex; align-items: center; gap: 10px;
+}
+.library-upload, .library-controls { flex-wrap: wrap; padding: 16px 20px; }
+.library-upload > div { flex: 1 1 290px; }
+.library-upload h2 { font-size: 1rem; font-weight: 620; }
+.library-upload p, .library-hint, .library-row small, .library-empty {
+  display: block; color: var(--secondary); font-size: .82rem; line-height: 1.5; margin: 4px 0 0;
+}
+.library-upload label, .library-controls label, .library-controls select, .library-upload select {
+  display: flex; align-items: center; font-size: .84rem; gap: 8px; color: var(--secondary);
+}
+.library-controls label, .library-controls select, .library-upload select {
+  background: white; border: 1px solid var(--line); padding: 0 10px; min-height: 38px; border-radius: 7px;
+}
+.library-controls label { flex: 1 1 200px; }
+.library-controls input { background: transparent; border: 0; padding: 0; min-width: 0; width: 100%; }
+.library-controls select, .library-upload select, .library-controls input { color: #22304a; font: inherit; }
+.workspace-shell .library-upload .policy-upload-card {
+  display: inline-flex; color: white; background: var(--accent); padding: 0 16px; min-height: 38px;
+  border: 0; border-radius: 7px; font-weight: 600; overflow: hidden;
+}
+.library-upload .policy-upload-card svg { color: inherit; }
+.library-upload .policy-upload-card input { width: 100%; height: 100%; }
+.library-upload .policy-upload-card:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+.library-upload .policy-upload-card:has(:disabled) { opacity: .65; }
+.library-row {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 12px; align-items: center;
+  border-top: 1px solid var(--line); padding: 14px 20px; color: var(--secondary);
+}
+.library-row button { border: none; background: none; font-size: .85rem; padding: 0; font-weight: 560; color: inherit; }
+.library-row .library-name { color: #13203a; text-align: left; font-size: .93rem; font-weight: 610; overflow-wrap: anywhere; }
+.library-name:hover { text-decoration: underline; }
+.library-actions { gap: 4px; flex-wrap: wrap; }
+.library-actions button { padding: 8px; border-radius: 6px; }
+.library-actions button:hover { color: var(--ink); background: var(--tint); }
+.library-actions .library-delete:hover { color: #a01c23; background: #fff1f2; }
+.library-actions [role=switch] { min-width: 110px; font-weight: 500; }
+.library-actions [role=switch] span { background: #818da2; width: 30px; height: 18px; padding: 3px; border-radius: 10px; }
+.library-actions [role=switch] span::before { content: ""; display: block; width: 12px; height: 12px; border-radius: 50%; background: white; }
+.library-actions [aria-checked=true] span { background: var(--accent); }
+.library-actions [aria-checked=true] span::before { transform: translateX(12px); }
+.library-empty { padding: 24px; text-align: center; }
+.library-hint { margin: 0; }
+@media (max-width: 760px) {
+  .library-upload, .library-controls, .library-row { padding: 14px; }
+  .library-upload label, .library-controls select { flex: 1 1 100%; justify-content: space-between; }
+  .workspace-shell .library-upload .policy-upload-card { justify-content: center; }
+  .library-row { grid-template-columns: auto minmax(0,1fr); gap: 8px; }
+  .library-actions { grid-column: 1 / -1; }
+  .library-actions button[role=switch] { margin-right: auto; }
+}

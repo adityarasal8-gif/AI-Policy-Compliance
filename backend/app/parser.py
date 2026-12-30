@@ -44,6 +44,13 @@ def _extract_email_text(data: bytes) -> str:
     return "\n\n".join(part for part in [header_block, body] if part).strip()
 
 
+def pdf_page_text(raw: str) -> str:
+    # Word processors often hard-wrap every line and split words at column edges.
+    raw = re.sub(r"(?<=[a-z])-[ \t]*\n[ \t]*(?=[a-z])", "", raw.replace("\f", "\n"))
+    raw = re.sub(r"[ \t]+", " ", raw)
+    return re.sub(r"(?<=[^\n.!?:])[ ]*\n *(?=[a-z0-9(])", " ", raw).strip()
+
+
 def extract_text_from_bytes(data: bytes, filename: str | None = None) -> str:
     name = (filename or "").lower()
 
@@ -62,7 +69,8 @@ def extract_text_from_bytes(data: bytes, filename: str | None = None) -> str:
         reader = PdfReader(BytesIO(data))
         if reader.is_encrypted or len(reader.pages) > 150:
             raise ValueError("Use an unencrypted PDF of at most 150 pages.")
-        return "\n\n".join(page.extract_text() or "" for page in reader.pages).strip()
+        pages = [pdf_page_text(page.extract_text() or "") for page in reader.pages]
+        return "\f".join(pages)
 
     if name.endswith(".docx"):
         from zipfile import ZipFile

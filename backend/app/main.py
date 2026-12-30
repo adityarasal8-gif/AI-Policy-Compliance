@@ -434,6 +434,7 @@ def analyze_upload(
     service: ComplianceService = Depends(get_service),
 ) -> dict[str, Any]:
     _, text = parse_upload(file, 80000)
+    text = text.replace("\f", "\n")
     if len(team) > 80 or len(department) > 60 or not 0 <= threshold <= 1:
         raise HTTPException(400, "Invalid document settings.")
     payload = AnalyzeRequest(text=text, threshold=threshold, department=department, team=team)
