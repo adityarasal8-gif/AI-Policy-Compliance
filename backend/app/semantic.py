@@ -10,7 +10,7 @@ import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from .analyzer import SECRET, has_foul_language, rewrite_text_for_compliance
+from .analyzer import SECRET, has_foul_language
 
 MODEL = "openai/gpt-oss-120b"
 URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -59,9 +59,11 @@ def reserve(uid):
 
 
 def is_question(text):
-    return ("?" in text or bool(re.match(
-        r"^(?:(?:you|u) (?:\w+ing|seen|got|sure|ready)\b|(?:can|could|will|would|did|do|are|have) (?:u|you|we)\b)",
-        text, re.I)) or (has_foul_language(text) and rewrite_text_for_compliance(text).endswith("?")))
+    return "?" in text or bool(re.match(
+        r"^(?:(?:you|u) (?:\w+ing|seen|got|sure|ready)\b|"
+        r"(?:can|could|will|would|did|do|are|have) (?:u|you|we)\b|"
+        r"(?:why|who|what(?! an?\b)|where|when|how) (?:the hell |the fuck )?"
+        r"(?:is|are|was|were|should|do|did|does|will|would|can|could|has|have)\b)", text, re.I))
 
 
 async def complete(text, key):

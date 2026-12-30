@@ -87,3 +87,18 @@ def test_disabled_and_local_limit(monkeypatch):
     for _ in range(5):
         semantic.reserve("semantic-test")
     assert client.post(path, headers=owner,json=body).status_code == 429
+
+
+@pytest.mark.parametrize("source,question", [
+    ("you seeing that mistake in the proposal", True),
+    ("How did we get here", True),
+    ("what a stupid mess", False),
+    ("What an awful delay", False),
+    ("What a mess, can someone fix this?", True),
+    ("The reports are ready", False),
+])
+def test_question_detection(source,question):
+    from backend.app.analyzer import rewrite_text_for_compliance
+    assert semantic.is_question(source) == question
+    if not question:
+        assert not rewrite_text_for_compliance(source).endswith("?")

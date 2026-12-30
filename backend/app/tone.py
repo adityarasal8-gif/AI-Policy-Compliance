@@ -128,7 +128,7 @@ PERSON = re.compile(r"(?:idiot|moron|jerk|a[s$*]{2}(?:hole)?|(?:dumb|jack|smart)
                     r"arsehole|bastard|prick|dickhead|cunt|cocksucker|douchebag|shithead|"
                     r"(?:mother[ -]?)?f.*(?:er|head|wit|face))s?|b[i1!*]+tch(?:es)?")
 THING = re.compile(r"(?:bull|horse|dip)?sh+[i1!*]+ts?|crap")
-QUESTION = re.compile(r"^(?:why|where|when|what|which|who|how|are|is|have|has|did|does|can|could|would|will|do you)\b", re.I)
+QUESTION = re.compile(r"^(?:why|where|when|what(?! an?\b)|which|who|how|are|is|have|has|did|does|can|could|would|will|do you)\b", re.I)
 ACTOR = r"(?:this|that|the|these|those) (?:person|people)"
 
 
